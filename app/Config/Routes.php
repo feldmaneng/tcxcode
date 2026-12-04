@@ -955,6 +955,18 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
         $routes->options('(:any)',                     'AdminUsersController::options', ['filter' => 'cors']);
 
     });
+    
+    $routes->group('public/registration', ['filter' => ['cors', 'apiAuth', 'audit']], function ($routes) {
+        $routes->get('events', 'PublicPaidRegistrationController::events');
+        $routes->get('events/([A-Za-z0-9_-]+)', 'PublicPaidRegistrationController::bySlug/$1');
+        $routes->get('(:num)/publication', 'PublicPaidRegistrationController::publication/$1');
+        $routes->post('(:num)/publication', 'PublicPaidRegistrationController::savePublication/$1');
+        $routes->post('(:num)/lookup', 'PublicPaidRegistrationController::lookup/$1');
+        $routes->post('(:num)/validate', 'PublicPaidRegistrationController::validateOrder/$1');
+        $routes->post('(:num)/guests', 'PublicPaidRegistrationController::upsert/$1');
+        $routes->post('(:num)/confirm', 'PublicPaidRegistrationController::confirm/$1');
+    });
+
 });
 
 

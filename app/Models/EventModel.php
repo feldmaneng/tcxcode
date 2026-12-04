@@ -20,6 +20,7 @@ class EventModel extends Model
         'GuestListEnabled', 'GolfEnabled', 'ExhibitorPortalOpen',
         'GuestFormChinese', 'GuestFormKorean',
         'LogoID',
+        'RegistrationOpen', 'RegistrationShortName',
     ];
 
     /**

@@ -1,0 +1,248 @@
+<?php
+namespace App\Controllers\Api\V1;
+use App\Libraries\ApiAuthContext;
+use App\Models\EventModel;
+use App\Models\UserModel;
+use App\Models\ContactModel;
+use App\Models\CompanyGuestListsModel;
+use App\Models\EventGuestModel;
+use Config\Database;
+
+/** HMAC-only bridge. Prices/paid states are supplied ONLY by the trusted Office
+ * server after atomic Postgres reservation or signed Stripe reconciliation.
+ * Do not expose these endpoints directly to the browser. */
+class PublicPaidRegistrationController extends BaseApiController
+{
+    private function hmacOnly()
+    {
+        return (ApiAuthContext::get()['type']??'')==='hmac' ? null : $this->jsonError(401,'hmac_required');
+    }
+    private function publicationStaff(int $id): bool
+    {
+        $actor=ApiAuthContext::actingUserId();
+        if (!$actor) return false;
+        $e=(new EventModel())->find($id);
+        return $e && ((new \App\Models\UserModuleModel())->userHasModule($actor,'admin') || (int)($e['EventManagerID']??0)===$actor);
+    }
+    public function publication(int $id)
+    {
+        if ($deny=$this->hmacOnly()) return $deny;
+        if (!$this->publicationStaff($id)) return $this->jsonError(403,'pricing_staff_required');
+        $e=(new EventModel())->find($id);
+        return $this->response->setJSON(['data'=>['open'=>(int)($e['RegistrationOpen']??0)===1,'short_name'=>(string)($e['RegistrationShortName']??'')]]);
+    }
+    public function savePublication(int $id)
+    {
+        if ($deny=$this->hmacOnly()) return $deny;
+        if (!$this->publicationStaff($id)) return $this->jsonError(403,'pricing_staff_required');
+        $body=$this->request->getJSON(true)??[]; $slug=trim((string)($body['short_name']??''));
+        if (!preg_match('/^[A-Za-z0-9_-]{1,40}$/',$slug) || in_array(strtolower($slug),['resume','confirm','full-conference','exhibitor-staff'],true) || !is_bool($body['open']??null)) return $this->jsonError(422,'invalid_registration_settings');
+        if (($body['open']??false) && (new EventModel())->isLocked($id)) return $this->jsonError(403,'event_closed');
+        try {
+            if (!(new EventModel())->update($id,['RegistrationOpen'=>$body['open']?1:0,'RegistrationShortName'=>$slug])) return $this->jsonError(422,'registration_settings_failed');
+            return $this->publication($id);
+        } catch (\Throwable $x) { return $this->jsonError(409,'registration_short_name_in_use'); }
+    }
+    private function event(int $id, bool $mustBeOpen = true): array
+    {
+        $e = (new EventModel())->find($id);
+        if (!$e || ($mustBeOpen && ((int)($e['RegistrationOpen'] ?? 0)!==1 || (new EventModel())->isLocked($id)))) throw new \RuntimeException('registration_closed');
+        return $e;
+    }
+    private function dto(array $e): array
+    {
+        return ['id'=>(int)$e['EventID'],'short_name'=>(string)$e['RegistrationShortName'],
+          'name'=>(string)($e['FullName'] ?: $e['Name']),'year'=>(int)$e['Year'],
+          'city'=>$e['City']??null,'facility'=>$e['Facility']??null,'start_date'=>$e['StartDate']??null,'end_date'=>$e['EndDate']??null,
+          'logo_url'=>null,'chinese'=>(int)($e['GuestFormChinese']??0)===1,'korean'=>(int)($e['GuestFormKorean']??0)===1];
+    }
+    public function events()
+    {
+        if ($deny=$this->hmacOnly()) return $deny;
+        $rows=(new EventModel())->where('RegistrationOpen',1)->where('RegistrationShortName IS NOT NULL',null,false)->orderBy('StartDate','ASC')->findAll();
+        return $this->response->setJSON(['data'=>array_values(array_map(fn($e)=>$this->dto($e),array_filter($rows,fn($e)=>!(new EventModel())->isLocked((int)$e['EventID']))))]);
+    }
+    public function bySlug(string $slug)
+    {
+        if ($deny=$this->hmacOnly()) return $deny;
+        $e=(new EventModel())->where('RegistrationShortName',$slug)->first();
+        if (!$e) return $this->jsonError(404,'registration_not_found');
+        try { $this->event((int)$e['EventID']); } catch (\Throwable $x) { return $this->jsonError(403,'registration_closed'); }
+        return $this->response->setJSON(['data'=>$this->dto($e)]);
+    }
+    private function contacts(string $email): array
+    {
+        return (new ContactModel())->where('LOWER(TRIM(Email))',$email)->where('Active',1)->limit(2)->findAll();
+    }
+    private function liveGuest(int $eventId,string $email): ?array
+    {
+        // EventID, never just Year: two conferences can share a year.
+        return Database::connect('registration')->table('guests g')->select('g.*')
+          ->join('companyguestlists l','l.CompanyID=g.InvitedByCompanyID')
+          ->where('l.EventID',$eventId)->where('g.DeletedAt',null)
+          ->where('LOWER(TRIM(g.Email))',$email)->get()->getRowArray() ?: null;
+    }
+    private function coordinator(int $eventId,string $email,?array $contact): bool
+    {
+        $db=Database::connect('registration');
+        $cid=(int)($contact['ContactID']??0);
+        $expo=$db->table('expodirectory e')->join('expodirectory_coordinators c','c.EntryID=e.EntryID','left')
+          ->where('e.EventID',$eventId)->where('e.DeletedAt',null)->groupStart()
+          ->where('LOWER(TRIM(e.ContactEmail))',$email);
+        if ($cid>0) $expo->orWhere('e.ContactID',$cid)->orWhere('c.ContactID',$cid);
+        if ($expo->groupEnd()->countAllResults()>0) return true;
+        $users=(new UserModel())->groupStart()->where('LOWER(TRIM(Email))',$email);
+        if ($cid>0) $users->orWhere('ContactID',$cid);
+        $ids=array_map(fn($u)=>(int)$u['UserID'],$users->groupEnd()->findAll());
+        if (!$ids) return false;
+        return $db->table('companyguestlists_managers m')->join('companyguestlists l','l.CompanyID=m.CompanyGuestListsID')
+          ->where('l.EventID',$eventId)->where('l.DeletedAt',null)->whereIn('m.UserID',$ids)->countAllResults()>0;
+    }
+    private function actorOwns(string $email,?array $contact): bool
+    {
+        $id=ApiAuthContext::actingUserId(); if (!$id) return false;
+        $u=(new UserModel())->find($id); if (!$u) return false;
+        return strtolower(trim((string)($u['Email']??'')))===$email || ((int)($contact['ContactID']??0)>0 && (int)($u['ContactID']??0)===(int)$contact['ContactID']);
+    }
+    private function authorOffers(array $e,?array $contact): array
+    {
+        if (!$contact) return [];
+        $rows=Database::connect()->table('authors a')->select('p.PresentationID,p.Title,p.CompRegistrationsAllowed,p.CompRegistrationsOverride')
+          ->join('presentations p','p.PresentationID=a.PresentationID')->join('sessions s','s.SessionID=p.SessionID','left')
+          ->where('a.ContactID',(int)$contact['ContactID'])->groupStart()->where('p.Status','active')->orWhere('p.Status',null)->groupEnd()
+          ->groupStart()->where('s.EventID',(int)$e['EventID'])->orGroupStart()->where('p.SessionID',null)->where('p.Event',$e['Name'])->where('p.Year',$e['Year'])->groupEnd()->groupEnd()->distinct()->get()->getResultArray();
+        return array_values(array_map(fn($p)=>['id'=>(int)$p['PresentationID'],'title'=>(string)$p['Title'],
+          'limit'=>max(0,(int)($p['CompRegistrationsOverride']??$p['CompRegistrationsAllowed']??1)),
+          'complimentary'=>$p['CompRegistrationsOverride']!==null && (int)$p['CompRegistrationsOverride']>0],$rows));
+    }
+    public function lookup(int $eventId)
+    {
+        if ($deny=$this->hmacOnly()) return $deny;
+        try { $e=$this->event($eventId); } catch (\Throwable $x) { return $this->jsonError(403,'registration_closed'); }
+        $body=$this->request->getJSON(true)??[]; $email=EventGuestModel::normalizeEmail($body['email']??'');
+        if (!filter_var($email,FILTER_VALIDATE_EMAIL)) return $this->jsonError(422,'invalid_email');
+        $contacts=$this->contacts($email); $c=count($contacts)===1?$contacts[0]:null;
+        $coord=$this->coordinator($eventId,$email,$c); $owns=$this->actorOwns($email,$c);
+        $guest=$this->liveGuest($eventId,$email);
+        $profile=$c && (!$coord || $owns) ? ['first_name'=>$c['GivenName']??'','last_name'=>$c['FamilyName']??'','nickname'=>$c['Nickname']??'',
+          'native_name'=>$owns?($c['NativeName']??''):'','company'=>$c['Company']??'','title'=>$c['Title']??'',
+          'mobile'=>$owns?($c['Mobile']??''):'','country'=>$c['Country']??''] : null;
+        return $this->response->setJSON(['data'=>['coordinator'=>$coord,'sign_in_required'=>$coord&&!$owns,'has_wordpress'=>!empty($c['WordPressID']),
+          'already_registered'=>(bool)$guest,'profile'=>$profile,'authors'=>$coord&&!$owns?[]:$this->authorOffers($e,$c)]]);
+    }
+    public function validateOrder(int $eventId)
+    {
+        if ($deny=$this->hmacOnly()) return $deny;
+        try {
+            $e=$this->event($eventId); $body=$this->request->getJSON(true)??[];
+            $email=EventGuestModel::normalizeEmail($body['purchaser_email']??'');
+            $contacts=$this->contacts($email); $c=count($contacts)===1?$contacts[0]:null;
+            if ($this->coordinator($eventId,$email,$c) && !$this->actorOwns($email,$c)) return $this->jsonError(403,'coordinator_sign_in_required');
+            $offers=[];
+            foreach (($body['attendees']??[]) as $a) {
+                $ae=EventGuestModel::normalizeEmail($a['email']??'');
+                $g=$this->liveGuest($eventId,$ae);
+                if ($g && ($g['RegistrationOrderID']??'')!==($body['order_id']??'')) return $this->jsonError(409,'already_registered');
+                $matches=$this->contacts($ae); if (count($matches)>1) return $this->jsonError(409,'ambiguous_crm_email');
+                $offers[$ae]=$this->authorOffers($e,$matches[0]??null);
+            }
+            return $this->response->setJSON(['data'=>['authors'=>$offers,'purchaser_contact_id'=>$c?(int)$c['ContactID']:null,'created_by_type'=>$this->coordinator($eventId,$email,$c)?'exhibitor_coordinator':'self']]);
+        } catch (\Throwable $x) { log_message('error','[paid-registration] validation failed: '.$x->getMessage()); return $this->jsonError(422,'registration_validation_failed'); }
+    }
+    public function upsert(int $eventId)
+    {
+        if ($deny=$this->hmacOnly()) return $deny;
+        $db=Database::connect('registration'); $lock='tcx-paid-reg:'.$eventId;
+        if ((int)($db->query('SELECT GET_LOCK(?,10) AS acquired',[$lock])->getRowArray()['acquired']??0)!==1) return $this->jsonError(409,'registration_busy');
+        try {
+            $e=$this->event($eventId,false); $body=$this->request->getJSON(true)??[];
+            $order=(string)($body['order_id']??''); $attendees=$body['attendees']??[];
+            if (!preg_match('/^[a-f0-9-]{36}$/i',$order) || count($attendees)<1 || count($attendees)>50) return $this->jsonError(422,'invalid_order');
+            $db->transBegin();
+            $lists=new CompanyGuestListsModel();
+            $list=$lists->where('EventID',$eventId)->where('Name','Online Registration')->first();
+            if (!$list) {
+                $listId=$lists->insert(['EventID'=>$eventId,'EventYear'=>$e['Name'].$e['Year'],'Year'=>$e['Year'],'Name'=>'Online Registration','Company'=>'Online Registration',
+                  'SecretKey'=>CompanyGuestListsModel::newToken(),'InviteCount'=>null,'EmployeeCount'=>null,'BanquetCount'=>null,'GolfCount'=>null]);
+                if (!$listId) throw new \RuntimeException('guest_list_failed');
+                $list=$lists->find($listId);
+            }
+            $out=[];
+            foreach ($attendees as $a) {
+                $aid=(string)($a['id']??''); $email=EventGuestModel::normalizeEmail($a['email']??'');
+                if (!preg_match('/^[a-f0-9-]{36}$/i',$aid) || !filter_var($email,FILTER_VALIDATE_EMAIL)) throw new \RuntimeException('invalid_attendee');
+                $type=(string)($a['attendee_type']??'');
+                if (!in_array($type,['Professional','Exhibitor','EXPO','Student','Companion'],true)) throw new \RuntimeException('invalid_attendee_type');
+                $model=new EventGuestModel(); $old=$model->where('RegistrationOrderAttendeeID',$aid)->first();
+                if ($old && (($old['RegistrationOrderID']??'')!==$order || (int)$old['InvitedByCompanyID']!==(int)$list['CompanyID'])) throw new \RuntimeException('attendee_identity_conflict');
+                $existing=$this->liveGuest($eventId,$email);
+                if ($existing && (!$old || (int)$existing['GuestID']!==(int)$old['GuestID'])) throw new \RuntimeException('already_registered');
+                if ($old && !empty($old['DeletedAt'])) throw new \RuntimeException('registration_removed');
+                $matches=$this->contacts($email); if (count($matches)>1) throw new \RuntimeException('ambiguous_crm_email');
+                $contact=$matches[0]??null;
+                // Never overwrite existing CRM fields from an anonymous form.
+                // New companions are safe to create with marketing disabled.
+                if (!$contact) {
+                    $cm=new ContactModel();
+                    $cid=$cm->insert(['Email'=>$email,'GivenName'=>$a['first_name']??'','FamilyName'=>$a['last_name']??'','Nickname'=>$a['nickname']?:null,
+                      'NativeName'=>$a['native_name']?:null,'Company'=>$type==='Companion'?null:($a['company']?:null),'Title'=>$a['title']?:null,'Mobile'=>$a['mobile']?:null,
+                      'Active'=>1,'EmailPermission'=>0,'Source'=>'Online Registration','DBuser'=>'registration']);
+                    if (!$cid) throw new \RuntimeException('crm_create_failed');
+                    $contact=$cm->find($cid);
+                }
+                $pending=($a['confirmation_required']??false)===true;
+                $row=['RegistrationOrderID'=>$order,'RegistrationOrderAttendeeID'=>$aid,'InvitedByCompanyID'=>(int)$list['CompanyID'],'EventYear'=>$e['Name'].$e['Year'],
+                  'Email'=>$email,'GivenName'=>$a['first_name']??'','FamilyName'=>$a['last_name']??'','Nickname'=>$a['nickname']?:null,'NativeName'=>$a['native_name']?:null,
+                  'NameOnBadge'=>EventGuestModel::badgeName($a['nickname']??null,$a['first_name']??null),'Company'=>$type==='Companion'?null:($a['company']?:null),
+                  'Title'=>$a['title']?:null,'Mobile'=>$a['mobile']?:null,'Type'=>$type,'Tutorial'=>($a['tutorial']??false)?1:0,
+                  'ContactID'=>(int)$contact['ContactID'],'SignupType'=>'URL','Source'=>$body['source']??null,'RegisteredByType'=>$body['created_by_type']??'self',
+                  'RegisteredByContactID'=>$body['purchaser_contact_id']??null,'ComplimentaryReason'=>$a['comp_reason']??null,'ClaimedPresentationID'=>$a['presentation_id']??null,
+                  'UpdatedBy'=>0];
+                // Reconciliation can retry after a guest has already confirmed.
+                if (!$old || ($old['ConfirmationStatus']??'')!=='confirmed') {
+                    $row['ConfirmationStatus']=$pending?'pending':'confirmed'; $row['ConfirmationToken']=$pending?($a['confirmation_hash']??null):null;
+                    $row['ConfirmedAt']=$pending?null:date('Y-m-d H:i:s');
+                }
+                if (($body['paid']??false)===true) { $row['PaidAmount']=(string)($a['paid_amount']??'0'); $row['PaidCurrency']=strtoupper((string)($body['currency']??'USD')); }
+                if ($old) {
+                    // Existing guests may already have corrected their details.
+                    // Saga/payment retries only refresh derived payment totals.
+                    $update = ['UpdatedBy'=>0];
+                    if (($body['paid']??false)===true) { $update['PaidAmount']=$row['PaidAmount']; $update['PaidCurrency']=$row['PaidCurrency']; }
+                    if (!$model->update((int)$old['GuestID'],$update)) throw new \RuntimeException('guest_update_failed'); $gid=(int)$old['GuestID'];
+                }
+                else { $row['AddedBy']=0; $gid=(int)$model->insert($row); if (!$gid) throw new \RuntimeException('guest_insert_failed'); }
+                $out[]=['attendee_id'=>$aid,'guest_id'=>$gid];
+            }
+            if ($db->transStatus()===false) throw new \RuntimeException('guest_transaction_failed');
+            $db->transCommit(); return $this->response->setJSON(['data'=>$out]);
+        } catch (\Throwable $x) {
+            $db->transRollback(); log_message('error','[paid-registration] write failed: '.$x->getMessage());
+            return $this->jsonError(409,'registration_guest_write_failed');
+        } finally { $db->query('SELECT RELEASE_LOCK(?)',[$lock]); }
+    }
+    public function confirm(int $eventId)
+    {
+        if ($deny=$this->hmacOnly()) return $deny;
+        $body=$this->request->getJSON(true)??[];
+        $model=new EventGuestModel(); $g=$model->where('RegistrationOrderAttendeeID',$body['attendee_id']??'')->first();
+        if (!$g || $g['RegistrationOrderID']!==($body['order_id']??'') || !empty($g['DeletedAt'])) return $this->jsonError(404,'registration_not_found');
+        $list=(new CompanyGuestListsModel())->find((int)$g['InvitedByCompanyID']);
+        if (!$list || (int)$list['EventID']!==$eventId) return $this->jsonError(403,'registration_scope_mismatch');
+        if (($g['ConfirmationStatus']??'')==='confirmed') return $this->response->setJSON(['confirmed'=>true,'attendee'=>$this->confirmedProfile($g)]);
+        if (!hash_equals((string)$g['ConfirmationToken'],(string)($body['confirmation_hash']??''))) return $this->jsonError(403,'confirmation_access_denied');
+        $a=$body['attendee']??[];
+        $row=['GivenName'=>$a['first_name']??$g['GivenName'],'FamilyName'=>$a['last_name']??$g['FamilyName'],'Nickname'=>$a['nickname']?:null,
+          'NativeName'=>$a['native_name']?:null,'NameOnBadge'=>EventGuestModel::badgeName($a['nickname']??null,$a['first_name']??null),
+          'Company'=>$g['Type']==='Companion'?null:($a['company']??$g['Company']),'Title'=>$a['title']??$g['Title'],'Mobile'=>$a['mobile']??$g['Mobile'],
+          'ConfirmationStatus'=>'confirmed','ConfirmationToken'=>null,'ConfirmedAt'=>date('Y-m-d H:i:s'),'UpdatedBy'=>0];
+        if (!$model->update((int)$g['GuestID'],$row)) return $this->jsonError(500,'confirmation_save_failed');
+        if ($g['Type']==='Companion' && !empty($g['ContactID'])) (new ContactModel())->update((int)$g['ContactID'],['EmailPermission'=>0]);
+        return $this->response->setJSON(['confirmed'=>true,'attendee'=>$this->confirmedProfile(array_merge($g,$row))]);
+    }
+    private function confirmedProfile(array $g): array
+    {
+        return ['first_name'=>(string)($g['GivenName']??''),'last_name'=>(string)($g['FamilyName']??''),'nickname'=>(string)($g['Nickname']??''),
+          'native_name'=>(string)($g['NativeName']??''),'company'=>(string)($g['Company']??''),'title'=>(string)($g['Title']??''),'mobile'=>(string)($g['Mobile']??'')];
+    }
+}

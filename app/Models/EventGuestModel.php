@@ -35,6 +35,7 @@ class EventGuestModel extends Model
         'ConfirmationSentAt', 'ConfirmedAt', 'RegistrationOrderID', 'RegisteredByType',
         'RegisteredByContactID', 'ComplimentaryReason', 'ClaimedPresentationID',
         'ReplacedByGuestID', 'ReplacesGuestID',
+        'RegistrationOrderAttendeeID',
     ];
 
     /** NameOnBadge = Nickname when non-empty, otherwise GivenName. */
@@ -49,6 +50,8 @@ class EventGuestModel extends Model
     public const TYPE_EXHIBITOR    = 'Exhibitor';
     /** Set only by admins / event managers; counts with invited (Full Conference) guests. */
     public const TYPE_EXPO         = 'EXPO';
+    public const TYPE_STUDENT      = 'Student';
+    public const TYPE_COMPANION    = 'Companion';
 
     /** Normalizes any stored value to Professional, Exhibitor or EXPO. */
     public static function normalizeType($value): string
@@ -56,13 +59,15 @@ class EventGuestModel extends Model
         $v = trim((string) $value);
         if (strcasecmp($v, self::TYPE_EXHIBITOR) === 0) return self::TYPE_EXHIBITOR;
         if (strcasecmp($v, self::TYPE_EXPO) === 0) return self::TYPE_EXPO;
+        if (strcasecmp($v, self::TYPE_STUDENT) === 0) return self::TYPE_STUDENT;
+        if (strcasecmp($v, self::TYPE_COMPANION) === 0) return self::TYPE_COMPANION;
         return self::TYPE_PROFESSIONAL;
     }
 
     /** Invited / Full Conference bucket (Professional or EXPO), i.e. not exhibitor staff. */
     public static function isInvitedType($value): bool
     {
-        return self::normalizeType($value) !== self::TYPE_EXHIBITOR;
+        return !in_array(self::normalizeType($value), [self::TYPE_EXHIBITOR, self::TYPE_COMPANION], true);
     }
 
     /**
@@ -140,7 +145,7 @@ class EventGuestModel extends Model
         $counts = ['professional' => 0, 'exhibitor' => 0, 'banquet' => 0, 'golf' => 0];
         foreach ($rows as $row) {
             if ($excludeGuestId !== null && (int) $row['GuestID'] === $excludeGuestId) continue;
-            if (self::normalizeType($row['Type'] ?? '') === self::TYPE_EXHIBITOR) $counts['exhibitor']++;
+            if (in_array(self::normalizeType($row['Type'] ?? ''), [self::TYPE_EXHIBITOR, self::TYPE_COMPANION], true)) $counts['exhibitor']++;
             else $counts['professional']++;
             if (!empty($row['BanquetCompanyID'])) $counts['banquet']++;
             if (!empty($row['GolfCompanyID'])) $counts['golf']++;
