@@ -21,6 +21,8 @@ class EventModel extends Model
         'GuestFormChinese', 'GuestFormKorean',
         'LogoID',
         'RegistrationOpen', 'RegistrationShortName',
+        'RegistrationModel', 'CompFullExpoDefault', 'CompProfTutorialDefault',
+        'CompProfNoTutorialDefault', 'CompExpoOnlyDefault', 'CompStaffDefault',
     ];
 
     /**

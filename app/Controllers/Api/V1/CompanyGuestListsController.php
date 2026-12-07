@@ -36,8 +36,14 @@ class CompanyGuestListsController extends BaseApiController
         'deleted_at'     => 'DeletedAt',
         'related_domains'  => 'RelatedDomains',
         'excluded_domains' => 'ExcludedDomains',
+        'prof_tutorial_count'    => 'ProfTutorialCount',
+        'prof_no_tutorial_count' => 'ProfNoTutorialCount',
+        'expo_only_count'        => 'ExpoOnlyCount',
+        'prof_tutorial_token'    => 'ProfTutorialToken',
+        'prof_no_tutorial_token' => 'ProfNoTutorialToken',
+        'expo_only_token'        => 'ExpoOnlyToken',
     ];
-    private const READONLY_API_FIELDS = ['id', 'full_conf_token', 'exhibitor_token', 'deleted_at'];
+    private const READONLY_API_FIELDS = ['id', 'full_conf_token', 'exhibitor_token', 'prof_tutorial_token', 'prof_no_tutorial_token', 'expo_only_token', 'deleted_at'];
 
     private const FILTERABLE = ['year', 'staff_id'];
     private const SORTABLE   = ['id', 'year', 'name', 'company'];
@@ -48,7 +54,7 @@ class CompanyGuestListsController extends BaseApiController
         foreach (self::FIELD_MAP as $api => $db) {
             if (array_key_exists($db, $row)) $out[$api] = $row[$db];
         }
-        foreach (['id', 'year', 'invite_count', 'employee_count', 'banquet_count', 'golf_count', 'staff_id', 'event_id', 'cc_primary_on_registration'] as $k) {
+        foreach (['id', 'year', 'invite_count', 'employee_count', 'banquet_count', 'golf_count', 'staff_id', 'event_id', 'cc_primary_on_registration', 'prof_tutorial_count', 'prof_no_tutorial_count', 'expo_only_count'] as $k) {
             if (array_key_exists($k, $out) && $out[$k] !== null && $out[$k] !== '') {
                 $out[$k] = (int) $out[$k];
             }
@@ -244,7 +250,8 @@ class CompanyGuestListsController extends BaseApiController
 
         $out = [];
         foreach ($ids as $id) {
-            $out[(string) $id] = ['professional' => 0, 'exhibitor' => 0, 'banquet' => 0, 'golf' => 0, 'related_full' => 0, 'related' => 0, 'total' => 0];
+            $out[(string) $id] = ['professional' => 0, 'exhibitor' => 0, 'banquet' => 0, 'golf' => 0, 'related_full' => 0, 'related' => 0, 'total' => 0,
+                'comp' => \App\Libraries\CompAllowance::used($id)];
         }
         $domainsByList = [];
         foreach ((new CompanyGuestListsModel())->withDeleted()->whereIn('CompanyID', $ids)->findAll() as $lr) {
@@ -355,6 +362,7 @@ class CompanyGuestListsController extends BaseApiController
         $patch = [];
         if (empty($row['FullConfToken']))  $patch['FullConfToken']  = CompanyGuestListsModel::newToken();
         if (empty($row['ExhibitorToken'])) $patch['ExhibitorToken'] = CompanyGuestListsModel::newToken();
+        $patch += \App\Libraries\CompAllowance::missingTokens($row);
         if ($patch === []) return $row;
         $model->update((int) $row['CompanyID'], $patch);
         return array_merge($row, $patch);
@@ -378,7 +386,13 @@ class CompanyGuestListsController extends BaseApiController
 
         $body = (array) $this->request->getJSON(true);
         $kind = (string) ($body['kind'] ?? '');
-        $col  = $kind === 'exhibitor' ? 'ExhibitorToken' : 'FullConfToken';
+        $col  = match ($kind) {
+            'exhibitor'        => 'ExhibitorToken',
+            'prof_tutorial'    => 'ProfTutorialToken',
+            'prof_no_tutorial' => 'ProfNoTutorialToken',
+            'expo_only'        => 'ExpoOnlyToken',
+            default            => 'FullConfToken',
+        };
         $model->update($id, [$col => CompanyGuestListsModel::newToken()]);
         return $this->response->setJSON(['data' => $this->dbToApi($model->find($id))]);
     }

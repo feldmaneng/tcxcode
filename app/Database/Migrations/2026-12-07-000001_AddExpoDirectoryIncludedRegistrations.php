@@ -5,8 +5,9 @@ use CodeIgniter\Database\Migration;
 use Config\Database;
 
 /**
- * Included registrations per exhibitor: Full Conference (Professional) and
- * EXPO invites. Exhibitor Staff already uses StaffQuantity.
+ * Included complimentary registrations per exhibitor (Attendee Paid events):
+ * Professional with Tutorial, Professional without Tutorial and EXPO Only.
+ * Exhibitor Staff already uses StaffQuantity.
  */
 class AddExpoDirectoryIncludedRegistrations extends Migration
 {
@@ -22,7 +23,7 @@ class AddExpoDirectoryIncludedRegistrations extends Migration
     public function up()
     {
         $add = [];
-        foreach (['ProfessionalQuantity', 'ExpoInviteQuantity'] as $col) {
+        foreach (['ProfTutorialQuantity', 'ProfNoTutorialQuantity', 'ExpoOnlyQuantity'] as $col) {
             if (!$this->db->fieldExists($col, 'expodirectory')) {
                 $add[$col] = ['type' => 'INT', 'constraint' => 11, 'null' => true, 'default' => null];
             }
@@ -32,7 +33,7 @@ class AddExpoDirectoryIncludedRegistrations extends Migration
 
     public function down()
     {
-        foreach (['ProfessionalQuantity', 'ExpoInviteQuantity'] as $col) {
+        foreach (['ProfTutorialQuantity', 'ProfNoTutorialQuantity', 'ExpoOnlyQuantity'] as $col) {
             if ($this->db->fieldExists($col, 'expodirectory')) $this->forge->dropColumn('expodirectory', $col);
         }
     }

@@ -21,6 +21,8 @@ class CompanyGuestListsModel extends Model
         'FullConfToken', 'ExhibitorToken', 'CcPrimaryOnRegistration',
         'EventID', 'DeletedAt', 'DeletedBy',
         'RelatedDomains', 'ExcludedDomains', 'Notes',
+        'ProfTutorialCount', 'ProfNoTutorialCount', 'ExpoOnlyCount',
+        'ProfTutorialToken', 'ProfNoTutorialToken', 'ExpoOnlyToken',
     ];
 
 
@@ -32,7 +34,13 @@ class CompanyGuestListsModel extends Model
     /** Finds a guest list by either public registration token. */
     public function findByToken(string $token, string $kind): ?array
     {
-        $col = $kind === 'exhibitor' ? 'ExhibitorToken' : 'FullConfToken';
+        $col = match ($kind) {
+            'exhibitor'        => 'ExhibitorToken',
+            'prof_tutorial'    => 'ProfTutorialToken',
+            'prof_no_tutorial' => 'ProfNoTutorialToken',
+            'expo_only'        => 'ExpoOnlyToken',
+            default            => 'FullConfToken',
+        };
         $token = trim($token);
         if ($token === '') return null;
         $row = $this->where($col, $token)->first();

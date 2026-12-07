@@ -20,7 +20,9 @@ class PublicGuestRegistrationController extends BaseApiController
 {
     private const KIND_FULL_CONF = 'full-conference';
     private const KIND_EXHIBITOR = 'exhibitor-staff';
-    private const KINDS = [self::KIND_FULL_CONF, self::KIND_EXHIBITOR];
+    /** Attendee Paid complimentary kinds (exhibitor-staff is shared). */
+    private const COMP_KINDS = ['prof-tutorial', 'prof-no-tutorial', 'expo-only'];
+    private const KINDS = [self::KIND_FULL_CONF, self::KIND_EXHIBITOR, 'prof-tutorial', 'prof-no-tutorial', 'expo-only'];
 
     private const INPUT_FIELD_MAP = [
         'given_name'  => 'GivenName',
@@ -110,8 +112,15 @@ class PublicGuestRegistrationController extends BaseApiController
     private function loadCompany(string $token, string $kind): ?array
     {
         $model = new CompanyGuestListsModel();
-        $col = $kind === self::KIND_EXHIBITOR ? 'ExhibitorToken' : 'FullConfToken';
-        $row = $model->where($col, $token)->first();
+        $type = \App\Libraries\CompAllowance::typeForKind($kind);
+        $col = $type !== null
+            ? \App\Libraries\CompAllowance::TYPES[$type]['token']
+            : 'FullConfToken';
+        try {
+            $row = $model->where($col, $token)->first();
+        } catch (\Throwable $e) {
+            return null;
+        }
         return $row ?: null;
     }
 
@@ -168,6 +177,26 @@ class PublicGuestRegistrationController extends BaseApiController
         return $em->exhibitorBlockReason($id) === 'event_closed'
             ? ['status' => 'closed', 'message' => 'Registration for this event is closed. Please contact Office@testconx.org for assistance.']
             : ['status' => 'closed', 'message' => 'Registration for this event is not open yet. Please contact Office@testconx.org for assistance.'];
+    }
+
+    /** Complimentary type for this link, or null for Exhibitor Hosted links. */
+    private function compTypeFor(string $kind, array $event): ?string
+    {
+        if (!\App\Libraries\CompAllowance::isAttendeePaid($event)) return null;
+        return \App\Libraries\CompAllowance::typeForKind($kind);
+    }
+
+    private function compStatus(string $type, array $company, ?array $manager): array
+    {
+        $CA = \App\Libraries\CompAllowance::class;
+        $limit = $CA::limits($company)[$type] ?? 0;
+        $used  = $CA::used((int) $company['CompanyID'])[$type] ?? 0;
+        if ($used >= (int) $limit) {
+            $name = $manager ? trim(($manager['given_name'] ?? '') . ' ' . ($manager['family_name'] ?? '')) : '';
+            $mgr = $name !== '' && !empty($manager['email']) ? $name . ' at ' . $manager['email'] : 'Office@testconx.org';
+            return ['status' => 'exceeded', 'message' => 'Registration for ' . ($company['Company'] ?? $company['Name']) . ' has reached its complimentary ' . $CA::TYPES[$type]['label'] . ' allotment. Please contact ' . $mgr . ' for assistance.'];
+        }
+        return ['status' => 'open', 'message' => ''];
     }
 
     private function statusFor(string $kind, array $company, array $counts, ?array $manager = null): array
@@ -258,9 +287,13 @@ class PublicGuestRegistrationController extends BaseApiController
         $event = $this->loadEvent((int) ($company["Year"] ?? 0), $this->requestedEventId(), $company);
         if (!$event) return $this->jsonError(404, 'event_not_found');
 
+        $compType = $this->compTypeFor($kind, $event);
+        if ($compType === null && in_array($kind, self::COMP_KINDS, true)) return $this->jsonError(404, 'not_found');
         $manager = $this->primaryManager((int) $company['CompanyID']);
         $counts = $this->liveCounts((int) $company['CompanyID']);
-        $status = $this->statusFor($kind, $company, $counts, $manager);
+        $status = $compType !== null
+            ? $this->compStatus($compType, $company, $manager)
+            : $this->statusFor($kind, $company, $counts, $manager);
         $status = $this->portalStatus($event) ?? $status;
 
         return $this->response->setJSON([
@@ -270,6 +303,8 @@ class PublicGuestRegistrationController extends BaseApiController
             'event'        => $this->shapeEvent($event),
             'manager'      => $manager,
             'cc_primary'   => (int) ($company['CcPrimaryOnRegistration'] ?? 0),
+            'comp_type'    => $compType,
+            'comp_label'   => $compType !== null ? \App\Libraries\CompAllowance::TYPES[$compType]['label'] : null,
             'counts'       => [
                 'professional' => $counts['professional'],
                 'exhibitor'    => $counts['exhibitor'],
@@ -296,9 +331,13 @@ class PublicGuestRegistrationController extends BaseApiController
         $event = $this->loadEvent((int) ($company["Year"] ?? 0), $this->requestedEventId(), $company);
         if (!$event) return $this->jsonError(404, 'event_not_found');
 
+        $compType = $this->compTypeFor($kind, $event);
+        if ($compType === null && in_array($kind, self::COMP_KINDS, true)) return $this->jsonError(404, 'not_found');
         $manager = $this->primaryManager($companyId);
         $counts = $this->liveCounts($companyId);
-        $status = $this->portalStatus($event) ?? $this->statusFor($kind, $company, $counts, $manager);
+        $status = $this->portalStatus($event) ?? ($compType !== null
+            ? $this->compStatus($compType, $company, $manager)
+            : $this->statusFor($kind, $company, $counts, $manager));
         if ($status['status'] !== 'open') {
             return $this->jsonError(423, 'registration_closed', ['message' => $status['message']]);
         }
@@ -313,6 +352,7 @@ class PublicGuestRegistrationController extends BaseApiController
             : EventGuestModel::TYPE_PROFESSIONAL;
         $row['SignupType'] = 'URL';
         $row['Related'] = $kind === self::KIND_EXHIBITOR ? 1 : 0;
+        if ($compType !== null) $row = \App\Libraries\CompAllowance::applyToGuest($row, $compType);
         $row['BanquetCompanyID'] = null;
         // Golf invites are manager/admin-only; never set from the public form.
         $row['GolfCompanyID'] = null;
@@ -339,6 +379,25 @@ class PublicGuestRegistrationController extends BaseApiController
         // Contact match by email
         $contactId = $this->matchContactByEmail($row['Email'] ?? '');
         if ($contactId !== null) $row['ContactID'] = $contactId;
+
+        if ($compType === null) return $this->saveGuest($model, $row, $eventYear, $companyId);
+
+        // Strict complimentary limit under a row lock on the guest list.
+        $db = db_connect('registration');
+        $db->transBegin();
+        $chk = \App\Libraries\CompAllowance::lockAndCheck($companyId, $compType);
+        if (!$chk['ok']) {
+            $db->transRollback();
+            $st = $this->compStatus($compType, $company, $manager);
+            return $this->jsonError(423, 'registration_closed', ['message' => $st['message'] ?: 'This complimentary allotment has been used.']);
+        }
+        $result = $this->saveGuest($model, $row, $eventYear, $companyId);
+        if ($this->response->getStatusCode() >= 400) $db->transRollback(); else $db->transCommit();
+        return $result;
+    }
+
+    private function saveGuest(EventGuestModel $model, array $row, string $eventYear, int $companyId)
+    {
 
         // A previously removed registration is restored rather than duplicated.
         $deleted = $model->deletedByEmailInEvent($eventYear, $row['Email'], $companyId);

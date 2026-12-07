@@ -23,7 +23,7 @@ class ExpoDirectoryModel extends Model
         'CompanyID', 'CompanyName', 'SampleEntry',
         'Line1', 'Line2', 'Line3', 'Line4', 'Line5', 'Line6',
         'Description', 'Upload', 'EXPOApplication', 'RegistrationDate',
-        'BoothNumber', 'BoothType', 'StaffQuantity', 'ProfessionalQuantity', 'ExpoInviteQuantity', 'StaffRegCode', 'AttendeeCode',
+        'BoothNumber', 'BoothType', 'StaffQuantity', 'ProfTutorialQuantity', 'ProfNoTutorialQuantity', 'ExpoOnlyQuantity', 'StaffRegCode', 'AttendeeCode',
         'ContactID', 'ContactGivenName', 'ContactFamilyName', 'ContactEmail', 'CCEmail',
         'Notes', 'URL', 'LogoFile', 'DirectoryName', 'CompanyGuestListsID',
         'DeletedAt', 'DeletedBy', 'DeletedIP',

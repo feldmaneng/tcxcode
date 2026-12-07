@@ -2,6 +2,7 @@
 namespace App\Controllers\Api\V1;
 
 use App\Libraries\ApiAuthContext;
+use App\Libraries\CompAllowance;
 use App\Libraries\RelatedDomains;
 use App\Models\CompanyGuestListsManagerModel;
 use App\Models\CompanyGuestListsModel;
@@ -59,6 +60,7 @@ class EventGuestsController extends BaseApiController
         'tutorial'               => 'Tutorial',
         'paid_amount'            => 'PaidAmount',
         'paid_currency'          => 'PaidCurrency',
+        'comp_type'              => 'CompType',
     ];
     private const READONLY_API_FIELDS = [
         'id', 'company_guest_lists_id', 'event_year',
@@ -273,6 +275,8 @@ class EventGuestsController extends BaseApiController
             'company' => $company,
             'eventLocked' => $eventLocked,
             'golfEnabled' => $golfEnabled,
+            'attendeePaid' => CompAllowance::isAttendeePaid($event),
+            'registrationModel' => CompAllowance::model($event),
         ];
     }
 
@@ -365,6 +369,11 @@ class EventGuestsController extends BaseApiController
                 'golf_count'     => ($ctx['company']['GolfCount'] ?? null) !== null ? (int) $ctx['company']['GolfCount'] : null,
             ],
             'golf_enabled' => $ctx['golfEnabled'] ? 1 : 0,
+            'registration_model' => $ctx['registrationModel'],
+            'comp' => [
+                'limits' => CompAllowance::limits($ctx['company']),
+                'used'   => CompAllowance::used($companyGuestListsId),
+            ],
             'event_locked' => $ctx['eventLocked'],
             'is_privileged' => $ctx['isPrivileged'] ? 1 : 0,
         ]);
@@ -438,6 +447,20 @@ class EventGuestsController extends BaseApiController
             $row['Type'] = EventGuestModel::TYPE_PROFESSIONAL;
         }
 
+        // Attendee Paid: every coordinator entry is a complimentary type with a
+        // strict limit; admins / event managers may add non-complimentary rows.
+        $compType = null;
+        unset($row['CompType']);
+        if ($ctx['attendeePaid']) {
+            $compType = (string) ($payload['comp_type'] ?? '');
+            if ($compType === '' && $ctx['isPrivileged']) {
+                $compType = null;
+            } elseif (!CompAllowance::isType($compType)) {
+                return $this->jsonError(422, 'comp_type_required');
+            }
+            if ($compType !== null) $row = CompAllowance::applyToGuest($row, $compType);
+        }
+
         // SignupType: privileged users may choose; everyone else is a coordinator entry.
         $signup = (string) ($row['SignupType'] ?? '');
         if (!$ctx['isPrivileged'] || !in_array($signup, self::SIGNUP_TYPES, true)) {
@@ -447,6 +470,7 @@ class EventGuestsController extends BaseApiController
 
         // Related is derived from Type: Exhibitor Staff => 1, Professional => 0.
         $row['Related'] = $row['Type'] === EventGuestModel::TYPE_EXHIBITOR ? 1 : 0;
+        if ($ctx['attendeePaid']) $row['BanquetCompanyID'] = null;
 
         if (!array_key_exists('Email', $row) || $row['Email'] === null) $row['Email'] = '';
         $row['Email'] = EventGuestModel::normalizeEmail($row['Email']);
@@ -462,7 +486,7 @@ class EventGuestsController extends BaseApiController
             return $this->jsonError(409, 'already_attending', ['message' => 'This email is already registered for this event']);
         }
 
-        $banquet = isset($payload['banquet']) && (int) $payload['banquet'] === 1;
+        $banquet = !$ctx['attendeePaid'] && isset($payload['banquet']) && (int) $payload['banquet'] === 1;
         $row['BanquetCompanyID'] = $banquet ? $companyGuestListsId : null;
         $golf = $ctx['golfEnabled'] && isset($payload['golf']) && (int) $payload['golf'] === 1;
         $row['GolfCompanyID'] = $golf ? $companyGuestListsId : null;
@@ -472,9 +496,37 @@ class EventGuestsController extends BaseApiController
         $row['UpdatedIP'] = $row['AddedIP'];
         $row['DeletedAt'] = null;
 
-        $check = $this->checkLimits($companyGuestListsId, $ctx['company'], $row, null);
-        if ($check !== null) return $check;
+        if (!$ctx['attendeePaid']) {
+            $check = $this->checkLimits($companyGuestListsId, $ctx['company'], $row, null);
+            if ($check !== null) return $check;
+        }
 
+        // Strict complimentary limit, checked under a row lock on the list so
+        // two coordinators cannot both take the last pass.
+        $db = db_connect('registration');
+        $tx = false;
+        if ($compType !== null) {
+            $db->transBegin();
+            $tx = true;
+            $chk = CompAllowance::lockAndCheck($companyGuestListsId, $compType);
+            if (!$chk['ok']) {
+                $db->transRollback();
+                return $this->jsonError(422, 'comp_limit_reached', [
+                    'comp_type' => $compType, 'limit' => $chk['limit'], 'current' => $chk['used'],
+                    'message' => 'All ' . CompAllowance::TYPES[$compType]['label'] . ' complimentary registrations have been used.',
+                ]);
+            }
+        }
+        $result = $this->insertOrRestoreGuest($model, $row, $eventYear, $companyGuestListsId, $ctx);
+        if ($tx) {
+            if ($this->response->getStatusCode() >= 400) $db->transRollback(); else $db->transCommit();
+        }
+        return $result;
+    }
+
+    /** Inserts the guest, or restores a removed row for the same email. */
+    private function insertOrRestoreGuest(EventGuestModel $model, array $row, string $eventYear, int $companyGuestListsId, array $ctx)
+    {
         // Re-adding a previously removed person restores their row instead of
         // creating a second one, keeping history and bounce state intact.
         $deleted = $model->deletedByEmailInEvent($eventYear, $row['Email'], $companyGuestListsId);
@@ -556,6 +608,27 @@ class EventGuestsController extends BaseApiController
         $row['UpdatedBy'] = $ctx['actorId'];
         $row['UpdatedIP'] = $this->clientIp();
 
+        // Attendee Paid: the complimentary type decides Type / Tutorial.
+        $compChange = null;
+        unset($row['CompType']);
+        if ($ctx['attendeePaid'] && array_key_exists('comp_type', $payload)) {
+            $ct = (string) ($payload['comp_type'] ?? '');
+            if ($ct === '' && $ctx['isPrivileged']) {
+                $row['CompType'] = null;
+            } elseif (!CompAllowance::isType($ct)) {
+                return $this->jsonError(422, 'comp_type_required');
+            } else {
+                $row = CompAllowance::applyToGuest($row, $ct);
+                if ($ct !== (string) ($existing['CompType'] ?? '')) $compChange = $ct;
+            }
+        }
+        if ($ctx['attendeePaid'] && !$ctx['isPrivileged']) {
+            // Coordinators change the pass only through comp_type.
+            if (!array_key_exists('CompType', $row) && !empty($existing['CompType'])) {
+                unset($row['Type'], $row['Related'], $row['Tutorial']);
+            }
+        }
+
         $candidate = array_merge($existing, $row);
 
         $errors = $this->validateRequired($candidate);
@@ -572,10 +645,27 @@ class EventGuestsController extends BaseApiController
         }
 
 
-        $check = $this->checkLimits($companyId, $ctx['company'], $candidate, $guestId);
-        if ($check !== null) return $check;
+        if (!$ctx['attendeePaid']) {
+            $check = $this->checkLimits($companyId, $ctx['company'], $candidate, $guestId);
+            if ($check !== null) return $check;
+        }
 
-        if (!$model->update($guestId, $row)) return $this->jsonError(422, 'update_failed', $model->errors());
+        $db = db_connect('registration');
+        if ($compChange !== null) {
+            $db->transBegin();
+            $chk = CompAllowance::lockAndCheck($companyId, $compChange, $guestId);
+            if (!$chk['ok']) {
+                $db->transRollback();
+                return $this->jsonError(422, 'comp_limit_reached', [
+                    'comp_type' => $compChange, 'limit' => $chk['limit'], 'current' => $chk['used'],
+                    'message' => 'All ' . CompAllowance::TYPES[$compChange]['label'] . ' complimentary registrations have been used.',
+                ]);
+            }
+            if (!$model->update($guestId, $row)) { $db->transRollback(); return $this->jsonError(422, 'update_failed', $model->errors()); }
+            $db->transCommit();
+        } elseif (!$model->update($guestId, $row)) {
+            return $this->jsonError(422, 'update_failed', $model->errors());
+        }
         return $this->response->setJSON(['data' => $this->dbToApi($model->find($guestId), $ctx['isPrivileged'])]);
     }
 

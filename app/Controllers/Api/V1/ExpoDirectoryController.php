@@ -58,8 +58,9 @@ class ExpoDirectoryController extends BaseApiController
         'booth_number'        => 'BoothNumber',
         'booth_type'          => 'BoothType',
         'staff_quantity'      => 'StaffQuantity',
-        'professional_quantity' => 'ProfessionalQuantity',
-        'expo_invite_quantity'  => 'ExpoInviteQuantity',
+        'prof_tutorial_quantity'    => 'ProfTutorialQuantity',
+        'prof_no_tutorial_quantity' => 'ProfNoTutorialQuantity',
+        'expo_only_quantity'        => 'ExpoOnlyQuantity',
         'staff_reg_code'      => 'StaffRegCode',
         'attendee_code'       => 'AttendeeCode',
         'contact_id'          => 'ContactID',
@@ -78,7 +79,7 @@ class ExpoDirectoryController extends BaseApiController
     private const READONLY_API_FIELDS = ['id', 'secret_key', 'deleted_at', 'approved_by', 'approved_at'];
 
     /** Only admins / expo-module users may change these. */
-    private const PRIVILEGED_API_FIELDS = ['status', 'notes', 'booth_number', 'booth_type', 'staff_quantity', 'professional_quantity', 'expo_invite_quantity', 'staff_reg_code', 'attendee_code', 'event_id', 'year', 'event', 'company_guest_lists_id'];
+    private const PRIVILEGED_API_FIELDS = ['status', 'notes', 'booth_number', 'booth_type', 'staff_quantity', 'prof_tutorial_quantity', 'prof_no_tutorial_quantity', 'expo_only_quantity', 'staff_reg_code', 'attendee_code', 'event_id', 'year', 'event', 'company_guest_lists_id'];
 
     /** Listing fields a coordinator may only edit while the listing is a Draft. */
     private const LISTING_API_FIELDS = [
@@ -86,7 +87,7 @@ class ExpoDirectoryController extends BaseApiController
         'line1', 'line2', 'line3', 'line4', 'line5', 'line6',
     ];
 
-    private const INT_FIELDS = ['id', 'year', 'event_id', 'company_id', 'staff_quantity', 'professional_quantity', 'expo_invite_quantity', 'contact_id', 'company_guest_lists_id', 'approved_by'];
+    private const INT_FIELDS = ['id', 'year', 'event_id', 'company_id', 'staff_quantity', 'prof_tutorial_quantity', 'prof_no_tutorial_quantity', 'expo_only_quantity', 'contact_id', 'company_guest_lists_id', 'approved_by'];
 
     private const SORTABLE = ['company_name', 'directory_name', 'status', 'booth_number', 'year'];
 
@@ -370,9 +371,14 @@ class ExpoDirectoryController extends BaseApiController
         if (!$ids) return [];
         try {
             $rows = db_connect()->table('events')
+                ->select('EventID, Year, Name, IsClosed, EndDate, GuestListEnabled, RegistrationModel, CompFullExpoDefault, CompProfTutorialDefault, CompProfNoTutorialDefault, CompExpoOnlyDefault, CompStaffDefault')
+                ->whereIn('EventID', $ids)->get()->getResultArray();
+        } catch (\Throwable $e0) {
+          try {
+            $rows = db_connect()->table('events')
                 ->select('EventID, Year, Name, IsClosed, EndDate, GuestListEnabled')
                 ->whereIn('EventID', $ids)->get()->getResultArray();
-        } catch (\Throwable $e) {
+          } catch (\Throwable $e) {
             // Older schemas may not have GuestListEnabled.
             try {
                 $rows = db_connect()->table('events')
@@ -381,6 +387,7 @@ class ExpoDirectoryController extends BaseApiController
             } catch (\Throwable $e2) {
                 return [];
             }
+          }
         }
 
         $out = [];
@@ -1047,7 +1054,7 @@ class ExpoDirectoryController extends BaseApiController
         if ($companyId > 0) $insert['CompanyID'] = $companyId;
 
         // Booth / registration data never carries forward.
-        foreach (['BoothNumber', 'BoothType', 'StaffQuantity', 'StaffRegCode', 'AttendeeCode', 'RegistrationDate', 'EXPOApplication', 'Upload', 'Notes'] as $f) {
+        foreach (['BoothNumber', 'BoothType', 'StaffQuantity', 'ProfTutorialQuantity', 'ProfNoTutorialQuantity', 'ExpoOnlyQuantity', 'StaffRegCode', 'AttendeeCode', 'RegistrationDate', 'EXPOApplication', 'Upload', 'Notes'] as $f) {
             $insert[$f] = null;
         }
 
@@ -1068,6 +1075,9 @@ class ExpoDirectoryController extends BaseApiController
                 } catch (\Throwable $e) {}
             }
         }
+
+        // Attendee Paid events: every exhibitor gets its guest list right away.
+        $this->autoCreateGuestList($newId, $event);
 
         $row  = $model->find($newId);
         $data = $this->hydrate([$this->dbToApi($row)])[0];
@@ -1547,6 +1557,7 @@ class ExpoDirectoryController extends BaseApiController
         $gl      = $this->resolveGuestList($row);
         return [
             'guest_list_enabled' => (int) ($event['GuestListEnabled'] ?? 0) === 1,
+            'registration_model' => \App\Libraries\CompAllowance::model($event),
             'event_id'           => $eventId ?: null,
             'guest_list'         => $gl ? [
                 'id'      => (int) $gl['CompanyID'],
@@ -1614,24 +1625,51 @@ class ExpoDirectoryController extends BaseApiController
         ]);
     }
 
-    /** Default Exhibitor Staff allowance when an exhibitor has no StaffQuantity. */
-    private const DEFAULT_STAFF_ALLOWANCE = 2;
+    /** Default Exhibitor Staff allowance when neither exhibitor nor event sets one. */
+    private const DEFAULT_STAFF_ALLOWANCE = \App\Libraries\CompAllowance::DEFAULT_STAFF;
+
+    /** Attendee Paid only: creates the exhibitor's guest list; never fails the caller. */
+    private function autoCreateGuestList(int $entryId, array $event): void
+    {
+        if (!\App\Libraries\CompAllowance::isAttendeePaid($event)) return;
+        $row = (new ExpoDirectoryModel())->find($entryId);
+        if (!$row || !empty($row['DeletedAt']) || $this->resolveGuestList($row)) return;
+        try {
+            $this->insertGuestListForEntry($row, $event);
+        } catch (\Throwable $e) {
+            log_message('error', '[expo] auto guest list failed for entry ' . $entryId . ': ' . $e->getMessage());
+        }
+    }
 
     /**
      * Creates and links a guest list for one exhibitor entry; coordinators
-     * become managers. Staff = StaffQuantity when > 0, else the default;
-     * Invite = included Full Conference + EXPO invites (one shared limit).
+     * become managers. Each limit = exhibitor value when > 0, else the event
+     * default (CompAllowance). Exhibitor Hosted: Invite = event Full
+     * Conference/EXPO default; Attendee Paid: the four complimentary types.
+     * $defaultStaff overrides the event's staff default (batch dialog).
      */
-    private function insertGuestListForEntry(array $row, array $event, int $defaultStaff = self::DEFAULT_STAFF_ALLOWANCE): int
+    private function insertGuestListForEntry(array $row, array $event, ?int $defaultStaff = null): int
     {
         $companyName = trim((string) ($row['CompanyName'] ?? ''));
         if ($companyName === '') throw new \RuntimeException('company_name_required');
         $eventId = (int) $row['EventID'];
-        $staff = (int) ($row['StaffQuantity'] ?? 0);
-        $invite = (int) ($row['ProfessionalQuantity'] ?? 0) + (int) ($row['ExpoInviteQuantity'] ?? 0);
+        $CA = \App\Libraries\CompAllowance::class;
+        if ($defaultStaff !== null) $event['CompStaffDefault'] = $defaultStaff;
+        $staff = $CA::resolveLimit($row, $event, 'staff');
+        $paid = $CA::isAttendeePaid($event);
+        $invite = $paid ? 0 : max(0, (int) ($event['CompFullExpoDefault'] ?? 0));
+        $extra = [];
+        if ($paid) {
+            foreach (['prof_tutorial', 'prof_no_tutorial', 'expo_only'] as $t) {
+                $extra[$CA::TYPES[$t]['count']] = $CA::resolveLimit($row, $event, $t);
+            }
+        }
+        foreach (['prof_tutorial', 'prof_no_tutorial', 'expo_only'] as $t) {
+            $extra[$CA::TYPES[$t]['token']] = \App\Models\CompanyGuestListsModel::newToken();
+        }
         $model = new \App\Models\CompanyGuestListsModel();
         try {
-            $newId = (int) $model->insert([
+            $newId = (int) $model->insert($this->filterExisting($extra, 'companyguestlists') + [
                 'EventID'       => $eventId,
                 'Year'          => (int) $event['Year'],
                 'EventYear'     => trim((string) ($event['Name'] ?? '')) . (int) $event['Year'],
@@ -1639,7 +1677,7 @@ class ExpoDirectoryController extends BaseApiController
                 'Company'       => mb_substr($companyName, 0, 50),
                 'SecretKey'     => substr(bin2hex(random_bytes(8)), 0, 10),
                 'InviteCount'   => $invite,
-                'EmployeeCount' => $staff > 0 ? $staff : $defaultStaff,
+                'EmployeeCount' => $staff,
                 'BanquetCount'  => 0,
                 'GolfCount'     => 0,
                 'StaffID'       => (int) ($row['ContactID'] ?? 0),
@@ -1664,7 +1702,8 @@ class ExpoDirectoryController extends BaseApiController
     {
         $body = $this->request->getJSON(true) ?? [];
         $eventId = (int) ($body['event_id'] ?? 0);
-        $defaultStaff = max(0, min(100, (int) ($body['default_staff'] ?? self::DEFAULT_STAFF_ALLOWANCE)));
+        $defaultStaff = isset($body['default_staff']) && $body['default_staff'] !== null && $body['default_staff'] !== ''
+            ? max(0, min(100, (int) $body['default_staff'])) : null;
         if ($eventId <= 0) return $this->jsonError(422, 'event_id_required');
         [$userId, $privileged] = $this->actorContext();
         if ($userId !== null && !$privileged && !$this->privilegedForEvent($userId, $eventId)) {

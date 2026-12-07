@@ -34,7 +34,15 @@ class EventsController extends BaseApiController
         'guest_form_chinese'    => 'GuestFormChinese',
         'guest_form_korean'     => 'GuestFormKorean',
         'logo_id'               => 'LogoID',
+        'registration_model'    => 'RegistrationModel',
+        'comp_full_expo_default'      => 'CompFullExpoDefault',
+        'comp_prof_tutorial_default'  => 'CompProfTutorialDefault',
+        'comp_prof_no_tutorial_default' => 'CompProfNoTutorialDefault',
+        'comp_expo_only_default'      => 'CompExpoOnlyDefault',
+        'comp_staff_default'          => 'CompStaffDefault',
     ];
+
+    private const COMP_DEFAULT_FIELDS = ['comp_full_expo_default', 'comp_prof_tutorial_default', 'comp_prof_no_tutorial_default', 'comp_expo_only_default', 'comp_staff_default'];
 
     private const READONLY_API_FIELDS = ['id'];
     private const FILTERABLE = ['year', 'event_manager_id', 'event_chair1_id', 'event_chair2_id', 'general_chair_user_id', 'graphic_designer_id', 'logo_id'];
@@ -72,6 +80,10 @@ class EventsController extends BaseApiController
         if (array_key_exists('logo_id', $out)) {
             $out['logo_id'] = ($out['logo_id'] === null || $out['logo_id'] === '') ? null : (int) $out['logo_id'];
         }
+        $out['registration_model'] = \App\Libraries\CompAllowance::model($row);
+        foreach (self::COMP_DEFAULT_FIELDS as $k) {
+            if (array_key_exists($k, $out)) $out[$k] = ($out[$k] === null || $out[$k] === '') ? null : (int) $out[$k];
+        }
         // Resolve logo URL for the selected or default logo.
         $out['logo_url'] = $this->resolveLogoUrl($out['logo_id'] ?? null);
         // Coerce numeric id fields to int for strict-equality checks on the client
@@ -105,9 +117,25 @@ class EventsController extends BaseApiController
         foreach ($payload as $k => $v) {
             if (in_array($k, self::READONLY_API_FIELDS, true)) continue;
             if (!isset(self::FIELD_MAP[$k])) continue;
+            if ($k === 'registration_model') {
+                if (!in_array($v, \App\Libraries\CompAllowance::MODELS, true)) continue;
+            } elseif (in_array($k, self::COMP_DEFAULT_FIELDS, true)) {
+                $v = ($v === null || $v === '') ? null : max(0, min(1000, (int) $v));
+            }
             $out[self::FIELD_MAP[$k]] = $v;
         }
-        return $out;
+        return $this->filterEventColumns($out);
+    }
+
+    /** Drops new columns until the migration has run, so saves keep working. */
+    private function filterEventColumns(array $row): array
+    {
+        try {
+            $cols = db_connect()->getFieldNames('events');
+        } catch (\Throwable $e) {
+            return $row;
+        }
+        return array_intersect_key($row, array_flip($cols));
     }
 
     /**
