@@ -695,6 +695,8 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
         $routes->delete('(:num)',               'CompanyGuestListsController::delete/$1');
         $routes->post('(:num)/rotate-token',    'CompanyGuestListsController::rotateToken/$1');
         $routes->post('(:num)/restore',         'CompanyGuestListsController::restore/$1');
+        $routes->get('(:num)/notes',           'CompanyGuestListsController::notes/$1');
+        $routes->put('(:num)/notes',           'CompanyGuestListsController::saveNotes/$1');
 
         $routes->get('(:num)/managers',         'CompanyGuestListsManagersController::index/$1');
         $routes->post('(:num)/managers',        'CompanyGuestListsManagersController::add/$1');
@@ -704,19 +706,7 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
         $routes->post('(:num)/guests',          'EventGuestsController::create/$1');
 
         $routes->options('(:any)',              'CompanyGuestListsController::options', ['filter' => 'cors']);
-        $routes->get('(:num)/notes', 'CompanyGuestListsController::notes/$1');
-    	$routes->put('(:num)/notes', 'CompanyGuestListsController::saveNotes/$1');
     });
-    
-    // Post-Event Registration Audit (admins / event managers)
-    $routes->group('post-event', ['filter' => ['cors', 'throttle', 'apiAuth', 'audit']], function ($routes) {
-        $routes->get('(:num)/adjustments-list', 'PostEventAuditController::adjustmentsList/$1');
-        $routes->post('(:num)/add-guest',       'PostEventAuditController::addGuest/$1');
-        $routes->get('(:num)/attendance',       'PostEventAuditController::attendancePreview/$1');
-        $routes->post('(:num)/attendance',      'PostEventAuditController::finalize/$1');
-        $routes->options('(:any)',              'PostEventAuditController::options', ['filter' => 'cors']);
-    });
-
     // Guest / attendee TestConX.org accounts (admins only)
     $routes->group('wp-accounts', ['filter' => ['cors', 'throttle', 'apiAuth', 'audit']], function ($routes) {
         $routes->post('email-failed',             'WpAccountsController::emailFailed');
@@ -729,19 +719,25 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
         $routes->get('(:num)/log',                'WpAccountsController::log/$1');
         $routes->options('(:any)',                'WpAccountsController::options', ['filter' => 'cors']);
     });
-
-    
+    // Post-Event Registration Audit (admins / event managers)
+    $routes->group('post-event', ['filter' => ['cors', 'throttle', 'apiAuth', 'audit']], function ($routes) {
+        $routes->get('(:num)/adjustments-list', 'PostEventAuditController::adjustmentsList/$1');
+        $routes->post('(:num)/add-guest',       'PostEventAuditController::addGuest/$1');
+        $routes->get('(:num)/attendance',       'PostEventAuditController::attendancePreview/$1');
+        $routes->post('(:num)/attendance',      'PostEventAuditController::finalize/$1');
+        $routes->options('(:any)',              'PostEventAuditController::options', ['filter' => 'cors']);
+    });
     $routes->group('guests', ['filter' => ['cors', 'throttle', 'apiAuth', 'audit']], function ($routes) {
         $routes->put('(:num)',            'EventGuestsController::update/$1');
         $routes->delete('(:num)',         'EventGuestsController::delete/$1');
         $routes->post('(:num)/restore',   'EventGuestsController::restore/$1');
+        $routes->post('(:num)/move',      'EventGuestsController::move/$1');
         $routes->post('(:num)/banquet',   'EventGuestsController::banquet/$1');
         $routes->post('(:num)/golf',      'EventGuestsController::golf/$1');
         $routes->post('mark-bounced',      'EventGuestsController::markBounced');
         $routes->get('event/(:num)',       'EventGuestsController::eventIndex/$1');
         $routes->get('(:num)/badge',       'GuestBadgeController::show/$1');
         $routes->options('(:any)', 'EventGuestsController::options', ['filter' => 'cors']);
-        $routes->post('(:num)/move', 'EventGuestsController::move/$1');
     });
 
     $routes->group('guest-crm', ['filter' => ['cors', 'throttle', 'apiAuth', 'audit']], function ($routes) {
@@ -749,13 +745,13 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
         $routes->post('(:num)/apply',  'GuestCrmController::apply/$1');
         $routes->post('(:num)/skip',   'GuestCrmController::skip/$1');
         $routes->options('(:any)', 'GuestCrmController::options', ['filter' => 'cors']);
-
     });
 
     // Exhibitor Portal — expodirectory lives in the `registration` database
     // (bitswork_registration); coordinators get implicit access to their rows.
     $routes->group('expo-directory', ['filter' => ['cors', 'throttle', 'apiAuth', 'audit']], function ($routes) {
         $routes->get('prior-entries',                'ExpoDirectoryController::priorEntries');
+        $routes->post('generate-guest-lists',        'ExpoDirectoryController::generateGuestLists');
         $routes->get('event-counts',                 'ExpoDirectoryController::eventCounts');
         $routes->get('company-search',               'ExpoDirectoryController::companySearch');
         $routes->get('history-report',               'ExpoDirectoryController::eventHistoryReport');
@@ -814,6 +810,11 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
     // Author Portal — derived access scopes for the acting user
     $routes->group('author-portal', ['filter' => ['cors', 'apiAuth', 'audit']], function ($routes) {
         $routes->get('access/me',  'AuthorPortalAccessController::me');
+        $routes->get('presentations/(:num)/assistants', 'PresentationAssistantsController::index/$1');
+        $routes->post('presentations/(:num)/assistants', 'PresentationAssistantsController::create/$1');
+        $routes->delete('presentations/(:num)/assistants/(:num)', 'PresentationAssistantsController::delete/$1/$2');
+        $routes->get('presentations/(:num)/assistants/(:num)/notification', 'PresentationAssistantsController::notification/$1/$2');
+        $routes->put('presentations/(:num)/assistants/(:num)/notification', 'PresentationAssistantsController::notification/$1/$2');
         // Notification / inbound-email helpers (service-key only; no acting user)
         $routes->get('presentations/(:num)/recipients', 'PresentationRecipientsController::recipients/$1');
         $routes->get('presentations/(:num)/contacts',   'PresentationRecipientsController::contacts/$1');
@@ -821,15 +822,7 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
         $routes->post('inbound/resolve',                'PresentationRecipientsController::resolveInbound');
         // Affiliation snapshot on an author row (admin / event manager only)
         $routes->put('authors/(:num)/company',          'AuthorPortalAuthorsController::updateCompany/$1');
-        
-        $routes->get('presentations/(:num)/assistants', 'PresentationAssistantsController::index/$1');
-		$routes->post('presentations/(:num)/assistants', 'PresentationAssistantsController::create/$1');
-		$routes->delete('presentations/(:num)/assistants/(:num)', 'PresentationAssistantsController::delete/$1/$2');
-		$routes->get('presentations/(:num)/assistants/(:num)/notification', 'PresentationAssistantsController::notification/$1/$2');
-		$routes->put('presentations/(:num)/assistants/(:num)/notification', 'PresentationAssistantsController::notification/$1/$2');
-
-		$routes->options('(:any)', 'AuthorPortalAccessController::options', ['filter' => 'cors']);
-
+        $routes->options('(:any)', 'AuthorPortalAccessController::options', ['filter' => 'cors']);
     });
 
     // Markets (hierarchical tags)
@@ -916,6 +909,21 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
     });
 
     // ---------------------------------------------------------------------
+    // Paid public registration: HMAC trusted server only, separate from invites.
+    // The Office server verifies capabilities and Stripe before calling writes.
+    // ---------------------------------------------------------------------
+    $routes->group('public/registration', ['filter' => ['cors', 'apiAuth', 'audit']], function ($routes) {
+        $routes->get('events', 'PublicPaidRegistrationController::events');
+        $routes->get('events/([A-Za-z0-9_-]+)', 'PublicPaidRegistrationController::bySlug/$1');
+        $routes->get('(:num)/publication', 'PublicPaidRegistrationController::publication/$1');
+        $routes->post('(:num)/publication', 'PublicPaidRegistrationController::savePublication/$1');
+        $routes->post('(:num)/lookup', 'PublicPaidRegistrationController::lookup/$1');
+        $routes->post('(:num)/validate', 'PublicPaidRegistrationController::validateOrder/$1');
+        $routes->post('(:num)/guests', 'PublicPaidRegistrationController::upsert/$1');
+        $routes->post('(:num)/confirm', 'PublicPaidRegistrationController::confirm/$1');
+    });
+
+    // ---------------------------------------------------------------------
     // Admin module — every endpoint enforces the X-Acting-User has the `admin` module.
     // ---------------------------------------------------------------------
     $routes->group('admin', ['filter' => ['cors', 'apiAuth', 'audit']], function ($routes) {
@@ -955,19 +963,8 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
         $routes->options('(:any)',                     'AdminUsersController::options', ['filter' => 'cors']);
 
     });
-    
-    $routes->group('public/registration', ['filter' => ['cors', 'apiAuth', 'audit']], function ($routes) {
-        $routes->get('events', 'PublicPaidRegistrationController::events');
-        $routes->get('events/([A-Za-z0-9_-]+)', 'PublicPaidRegistrationController::bySlug/$1');
-        $routes->get('(:num)/publication', 'PublicPaidRegistrationController::publication/$1');
-        $routes->post('(:num)/publication', 'PublicPaidRegistrationController::savePublication/$1');
-        $routes->post('(:num)/lookup', 'PublicPaidRegistrationController::lookup/$1');
-        $routes->post('(:num)/validate', 'PublicPaidRegistrationController::validateOrder/$1');
-        $routes->post('(:num)/guests', 'PublicPaidRegistrationController::upsert/$1');
-        $routes->post('(:num)/confirm', 'PublicPaidRegistrationController::confirm/$1');
-    });
-
 });
+
 
 
 /*

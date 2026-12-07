@@ -58,6 +58,8 @@ class ExpoDirectoryController extends BaseApiController
         'booth_number'        => 'BoothNumber',
         'booth_type'          => 'BoothType',
         'staff_quantity'      => 'StaffQuantity',
+        'professional_quantity' => 'ProfessionalQuantity',
+        'expo_invite_quantity'  => 'ExpoInviteQuantity',
         'staff_reg_code'      => 'StaffRegCode',
         'attendee_code'       => 'AttendeeCode',
         'contact_id'          => 'ContactID',
@@ -76,7 +78,7 @@ class ExpoDirectoryController extends BaseApiController
     private const READONLY_API_FIELDS = ['id', 'secret_key', 'deleted_at', 'approved_by', 'approved_at'];
 
     /** Only admins / expo-module users may change these. */
-    private const PRIVILEGED_API_FIELDS = ['status', 'notes', 'booth_number', 'booth_type', 'staff_quantity', 'staff_reg_code', 'attendee_code', 'event_id', 'year', 'event', 'company_guest_lists_id'];
+    private const PRIVILEGED_API_FIELDS = ['status', 'notes', 'booth_number', 'booth_type', 'staff_quantity', 'professional_quantity', 'expo_invite_quantity', 'staff_reg_code', 'attendee_code', 'event_id', 'year', 'event', 'company_guest_lists_id'];
 
     /** Listing fields a coordinator may only edit while the listing is a Draft. */
     private const LISTING_API_FIELDS = [
@@ -84,7 +86,7 @@ class ExpoDirectoryController extends BaseApiController
         'line1', 'line2', 'line3', 'line4', 'line5', 'line6',
     ];
 
-    private const INT_FIELDS = ['id', 'year', 'event_id', 'company_id', 'staff_quantity', 'contact_id', 'company_guest_lists_id', 'approved_by'];
+    private const INT_FIELDS = ['id', 'year', 'event_id', 'company_id', 'staff_quantity', 'professional_quantity', 'expo_invite_quantity', 'contact_id', 'company_guest_lists_id', 'approved_by'];
 
     private const SORTABLE = ['company_name', 'directory_name', 'status', 'booth_number', 'year'];
 
@@ -1599,38 +1601,91 @@ class ExpoDirectoryController extends BaseApiController
         if (!$event) return $this->jsonError(422, 'unknown_event');
         if ((int) ($event['GuestListEnabled'] ?? 0) !== 1) return $this->jsonError(422, 'guest_lists_disabled');
 
-        $companyName = trim((string) ($row['CompanyName'] ?? ''));
-        if ($companyName === '') return $this->jsonError(422, 'company_name_required');
-
-        $model = new \App\Models\CompanyGuestListsModel();
-        $insert = [
-            'EventID'       => $eventId,
-            'Year'          => (int) $event['Year'],
-            'EventYear'     => trim((string) ($event['Name'] ?? '')) . (int) $event['Year'],
-            'Name'          => $this->uniqueGuestListCode($companyName, $eventId),
-            'Company'       => mb_substr($companyName, 0, 50),
-            'SecretKey'     => substr(bin2hex(random_bytes(8)), 0, 10),
-            'InviteCount'   => 0,
-            'EmployeeCount' => (int) ($row['StaffQuantity'] ?? 0),
-            'BanquetCount'  => 0,
-            'GolfCount'     => 0,
-            'StaffID'       => (int) ($row['ContactID'] ?? 0),
-            'FullConfToken'  => \App\Models\CompanyGuestListsModel::newToken(),
-            'ExhibitorToken' => \App\Models\CompanyGuestListsModel::newToken(),
-        ];
         try {
-            $newId = (int) $model->insert($insert, true);
-        } catch (\Throwable $e) {
-            log_message('error', '[expo] guest list create failed: ' . $e->getMessage());
-            return $this->jsonError(422, 'db_insert_failed', ['message' => $e->getMessage()]);
+            $newId = $this->insertGuestListForEntry($row, $event);
+        } catch (\RuntimeException $e) {
+            return $this->jsonError(422, $e->getMessage());
         }
-        if ($newId <= 0) return $this->jsonError(422, 'insert_failed');
 
         $this->linkGuestList($id, $newId);
 
         return $this->response->setStatusCode(201)->setJSON([
             'data' => $this->guestListPayload((new ExpoDirectoryModel())->find($id)),
         ]);
+    }
+
+    /** Default Exhibitor Staff allowance when an exhibitor has no StaffQuantity. */
+    private const DEFAULT_STAFF_ALLOWANCE = 2;
+
+    /**
+     * Creates and links a guest list for one exhibitor entry; coordinators
+     * become managers. Staff = StaffQuantity when > 0, else the default;
+     * Invite = included Full Conference + EXPO invites (one shared limit).
+     */
+    private function insertGuestListForEntry(array $row, array $event, int $defaultStaff = self::DEFAULT_STAFF_ALLOWANCE): int
+    {
+        $companyName = trim((string) ($row['CompanyName'] ?? ''));
+        if ($companyName === '') throw new \RuntimeException('company_name_required');
+        $eventId = (int) $row['EventID'];
+        $staff = (int) ($row['StaffQuantity'] ?? 0);
+        $invite = (int) ($row['ProfessionalQuantity'] ?? 0) + (int) ($row['ExpoInviteQuantity'] ?? 0);
+        $model = new \App\Models\CompanyGuestListsModel();
+        try {
+            $newId = (int) $model->insert([
+                'EventID'       => $eventId,
+                'Year'          => (int) $event['Year'],
+                'EventYear'     => trim((string) ($event['Name'] ?? '')) . (int) $event['Year'],
+                'Name'          => $this->uniqueGuestListCode($companyName, $eventId),
+                'Company'       => mb_substr($companyName, 0, 50),
+                'SecretKey'     => substr(bin2hex(random_bytes(8)), 0, 10),
+                'InviteCount'   => $invite,
+                'EmployeeCount' => $staff > 0 ? $staff : $defaultStaff,
+                'BanquetCount'  => 0,
+                'GolfCount'     => 0,
+                'StaffID'       => (int) ($row['ContactID'] ?? 0),
+                'FullConfToken'  => \App\Models\CompanyGuestListsModel::newToken(),
+                'ExhibitorToken' => \App\Models\CompanyGuestListsModel::newToken(),
+            ], true);
+        } catch (\Throwable $e) {
+            log_message('error', '[expo] guest list create failed: ' . $e->getMessage());
+            throw new \RuntimeException('db_insert_failed');
+        }
+        if ($newId <= 0) throw new \RuntimeException('insert_failed');
+        $this->linkGuestList((int) $row['EntryID'], $newId);
+        return $newId;
+    }
+
+    /**
+     * POST /api/v1/expo-directory/generate-guest-lists  {event_id, default_staff?}
+     * Admin / event planner only. Creates guest lists for every non-deleted
+     * exhibitor of the event that has none yet; existing ones are skipped.
+     */
+    public function generateGuestLists()
+    {
+        $body = $this->request->getJSON(true) ?? [];
+        $eventId = (int) ($body['event_id'] ?? 0);
+        $defaultStaff = max(0, min(100, (int) ($body['default_staff'] ?? self::DEFAULT_STAFF_ALLOWANCE)));
+        if ($eventId <= 0) return $this->jsonError(422, 'event_id_required');
+        [$userId, $privileged] = $this->actorContext();
+        if ($userId !== null && !$privileged && !$this->privilegedForEvent($userId, $eventId)) {
+            return $this->jsonError(403, 'forbidden');
+        }
+        $event = $this->eventsById([$eventId])[$eventId] ?? null;
+        if (!$event) return $this->jsonError(422, 'unknown_event');
+        if ((int) ($event['GuestListEnabled'] ?? 0) !== 1) return $this->jsonError(422, 'guest_lists_disabled');
+
+        $rows = (new ExpoDirectoryModel())->where('EventID', $eventId)->where('DeletedAt', null)->findAll();
+        $created = []; $skipped = 0; $failed = [];
+        foreach ($rows as $row) {
+            if ($this->resolveGuestList($row)) { $skipped++; continue; }
+            try {
+                $this->insertGuestListForEntry($row, $event, $defaultStaff);
+                $created[] = (string) ($row['CompanyName'] ?? '');
+            } catch (\RuntimeException $e) {
+                $failed[] = ['company' => (string) ($row['CompanyName'] ?? ('Entry ' . $row['EntryID'])), 'error' => $e->getMessage()];
+            }
+        }
+        return $this->response->setJSON(['data' => ['created' => $created, 'skipped' => $skipped, 'failed' => $failed]]);
     }
 
     /** Short legacy code for companyguestlists.Name, unique within the event. */
