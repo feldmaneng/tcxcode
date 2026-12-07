@@ -78,11 +78,23 @@ class CompAllowance
         return max(0, (int) $v);
     }
 
-    /** Exhibitor value when > 0, else the event default. */
+    /** Booth count from BoothType only: 2x8, 2x10, 8+10 and double = 2; anything else = 1. */
+    public static function boothMultiplier(?string $boothType): int
+    {
+        $b = strtolower(trim((string) $boothType));
+        return in_array($b, ['2x8', '2x10', '8+10', 'double'], true) ? 2 : 1;
+    }
+
+    /**
+     * Exhibitor value when > 0, else the event default. The staff default is
+     * per booth, so it is multiplied by the BoothType booth count.
+     */
     public static function resolveLimit(array $exhibitorRow, ?array $event, string $type): int
     {
         $v = (int) ($exhibitorRow[self::TYPES[$type]['exhibitor']] ?? 0);
-        return $v > 0 ? $v : self::eventDefault($event, $type);
+        if ($v > 0) return $v;
+        $d = self::eventDefault($event, $type);
+        return $type === 'staff' ? $d * self::boothMultiplier($exhibitorRow['BoothType'] ?? null) : $d;
     }
 
     /** @return array<string,int|null> limit per type from a guest-list row */
