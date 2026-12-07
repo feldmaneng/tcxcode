@@ -1610,7 +1610,7 @@ class ExpoDirectoryController extends BaseApiController
         if ($eventId <= 0) return $this->jsonError(422, 'entry_has_no_event');
         $event = $this->eventsById([$eventId])[$eventId] ?? null;
         if (!$event) return $this->jsonError(422, 'unknown_event');
-        if ((int) ($event['GuestListEnabled'] ?? 0) !== 1) return $this->jsonError(422, 'guest_lists_disabled');
+        // Staff may set up guest lists while the guest list is still Closed.
 
         try {
             $newId = $this->insertGuestListForEntry($row, $event);
@@ -1711,7 +1711,7 @@ class ExpoDirectoryController extends BaseApiController
         }
         $event = $this->eventsById([$eventId])[$eventId] ?? null;
         if (!$event) return $this->jsonError(422, 'unknown_event');
-        if ((int) ($event['GuestListEnabled'] ?? 0) !== 1) return $this->jsonError(422, 'guest_lists_disabled');
+        // Staff may set up guest lists while the guest list is still Closed.
 
         $rows = (new ExpoDirectoryModel())->where('EventID', $eventId)->where('DeletedAt', null)->findAll();
         $created = []; $skipped = 0; $failed = [];
