@@ -259,6 +259,9 @@ class PublicGuestRegistrationController extends BaseApiController
     private function shapeEvent(array $event): array
     {
         return [
+            'id'               => (int) $event['EventID'],
+            'short_name'       => $event['RegistrationShortName'] ?? '',
+            'year'             => (int) ($event['Year'] ?? 0),
             'name'             => $event['Name'] ?? null,
             'full_name'        => $event['FullName'] ?? null,
             'start_date'       => $event['StartDate'] ?? null,
@@ -300,6 +303,8 @@ class PublicGuestRegistrationController extends BaseApiController
             'status'       => $status['status'],
             'message'      => $status['message'],
             'company_name' => $company['Company'] ?? $company['Name'] ?? '',
+            'company_id'   => (int) $company['CompanyID'],
+            'registration_model' => \App\Libraries\CompAllowance::model($event),
             'event'        => $this->shapeEvent($event),
             'manager'      => $manager,
             'cc_primary'   => (int) ($company['CcPrimaryOnRegistration'] ?? 0),
@@ -333,6 +338,7 @@ class PublicGuestRegistrationController extends BaseApiController
 
         $compType = $this->compTypeFor($kind, $event);
         if ($compType === null && in_array($kind, self::COMP_KINDS, true)) return $this->jsonError(404, 'not_found');
+        if ($compType !== null) return $this->registerFullComplimentary($company, $event, $compType);
         $manager = $this->primaryManager($companyId);
         $counts = $this->liveCounts($companyId);
         $status = $this->portalStatus($event) ?? ($compType !== null
@@ -394,6 +400,69 @@ class PublicGuestRegistrationController extends BaseApiController
         $result = $this->saveGuest($model, $row, $eventYear, $companyId);
         if ($this->response->getStatusCode() >= 400) $db->transRollback(); else $db->transCommit();
         return $result;
+    }
+
+    /** HMAC service caller validates approved questions; CI4 owns the token, pass and strict allotment. */
+    private function registerFullComplimentary(array $company, array $event, string $type)
+    {
+        if ((\App\Libraries\ApiAuthContext::get()['type'] ?? '') !== 'hmac') return $this->jsonError(401, 'hmac_required');
+        $p = (array) $this->request->getJSON(true);
+        if (($p['full_registration'] ?? false) !== true) return $this->jsonError(422, 'full_registration_required', ['message' => 'Please complete the full attendee registration form.']);
+        foreach (['order_id', 'attendee_id'] as $key) {
+            if (!preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i', (string) ($p[$key] ?? ''))) return $this->jsonError(422, 'invalid_registration_identity');
+        }
+        foreach (['terms', 'privacy', 'cancellation', 'recording'] as $key) if (($p[$key] ?? false) !== true) return $this->jsonError(422, 'consent_required');
+        if (empty($p['registration_content_version'])) return $this->jsonError(422, 'approved_content_required');
+        $row = $this->apiToDb($p);
+        $row['Email'] = EventGuestModel::normalizeEmail($row['Email'] ?? '');
+        $errors = $this->validateRequired($row);
+        if ($errors) return $this->jsonError(422, 'validation_failed', $errors);
+        $companyId = (int) $company['CompanyID'];
+        $eventYear = (string) ($company['EventYear'] ?? $company['Year'] ?? '');
+        $db = db_connect('registration');
+        $lock = 'tcx-paid-reg:' . (int) $event['EventID'];
+        if ((int) ($db->query('SELECT GET_LOCK(?,10) AS acquired', [$lock])->getRowArray()['acquired'] ?? 0) !== 1) return $this->jsonError(409, 'registration_busy');
+        try {
+            $db->transBegin();
+            $check = \App\Libraries\CompAllowance::lockAndCheck($companyId, $type);
+            $model = new EventGuestModel();
+            $old = $model->withDeleted()->where('RegistrationOrderAttendeeID', $p['attendee_id'])->first();
+            if ($old) {
+                if (($old['RegistrationOrderID'] ?? '') !== $p['order_id'] || (int) $old['InvitedByCompanyID'] !== $companyId || ($old['CompType'] ?? '') !== $type || !empty($old['DeletedAt'])) {
+                    $db->transRollback(); return $this->jsonError(409, 'registration_identity_conflict');
+                }
+                // Retry only reads back: never replace corrected details or consume another pass.
+                $db->transCommit(); return $this->response->setJSON(['data' => $this->guestDbToApi($old)]);
+            }
+            $blocked = $this->portalStatus($event);
+            if ($blocked || !$check['ok']) {
+                $db->transRollback(); return $this->jsonError(423, 'registration_closed', ['message' => $blocked['message'] ?? 'This complimentary allotment has been used.']);
+            }
+            if ($model->liveByEmailInEvent($eventYear, $row['Email'], null, $companyId)) {
+                $db->transRollback(); return $this->jsonError(409, 'already_attending', ['message' => 'This email is already registered for this event.']);
+            }
+            $row = \App\Libraries\CompAllowance::applyToGuest($row, $type);
+            $row = array_merge($row, ['InvitedByCompanyID' => $companyId, 'EventYear' => $eventYear,
+                'RegistrationOrderID' => $p['order_id'], 'RegistrationOrderAttendeeID' => $p['attendee_id'],
+                'Nickname' => trim((string) ($p['nickname'] ?? '')) ?: null,
+                'NameOnBadge' => EventGuestModel::badgeName($p['nickname'] ?? null, $row['GivenName'] ?? null),
+                'SignupType' => 'URL', 'Source' => 'exhibitor_allotment', 'ComplimentaryReason' => 'exhibitor_allotment',
+                'ConfirmationStatus' => 'confirmed', 'ConfirmedAt' => date('Y-m-d H:i:s'), 'ConfirmationToken' => null,
+                'PaidAmount' => '0', 'BanquetCompanyID' => null, 'GolfCompanyID' => null, 'AddedBy' => 0, 'UpdatedBy' => 0,
+                'AddedIP' => $this->clientIp(), 'UpdatedIP' => $this->clientIp(), 'DeletedAt' => null]);
+            foreach (['work_phone'=>'WorkPhone','address_line1'=>'WorkAddress1','address_line2'=>'WorkAddress2','city'=>'WorkCity','region'=>'WorkRegion','postal_code'=>'WorkPostalCode','country'=>'Country'] as $api=>$column) $row[$column]=trim((string)($p[$api]??'')) ?: null;
+            if ((int)($event['GuestFormChinese']??0)!==1 && (int)($event['GuestFormKorean']??0)!==1) $row['NativeName']=null;
+            $contactId = $this->matchContactByEmail($row['Email']);
+            if ($contactId !== null) $row['ContactID'] = $contactId;
+            $result = $this->saveGuest($model, $row, $eventYear, $companyId);
+            if ($this->response->getStatusCode() >= 400 || $db->transStatus() === false) {
+                $db->transRollback(); return $this->jsonError(422, 'complimentary_save_failed');
+            }
+            $db->transCommit(); return $result;
+        } catch (\Throwable $e) {
+            $db->transRollback(); log_message('error', '[complimentary-registration] ' . $e->getMessage());
+            return $this->jsonError(409, 'complimentary_save_failed', ['message' => 'Registration could not finish. Please retry.']);
+        } finally { $db->query('SELECT RELEASE_LOCK(?)', [$lock]); }
     }
 
     private function saveGuest(EventGuestModel $model, array $row, string $eventYear, int $companyId)

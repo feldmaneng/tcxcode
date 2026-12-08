@@ -921,6 +921,7 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
         $routes->post('(:num)/validate', 'PublicPaidRegistrationController::validateOrder/$1');
         $routes->post('(:num)/guests', 'PublicPaidRegistrationController::upsert/$1');
         $routes->post('(:num)/confirm', 'PublicPaidRegistrationController::confirm/$1');
+        $routes->post('(:num)/emergency', 'PublicPaidRegistrationController::emergency/$1');
     });
 
     // ---------------------------------------------------------------------
@@ -964,7 +965,6 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
 
     });
 });
-
 
 
 /*

@@ -198,6 +198,8 @@ class PublicPaidRegistrationController extends BaseApiController
                   'ContactID'=>(int)$contact['ContactID'],'SignupType'=>'URL','Source'=>$body['source']??null,'RegisteredByType'=>$body['created_by_type']??'self',
                   'RegisteredByContactID'=>$body['purchaser_contact_id']??null,'ComplimentaryReason'=>$a['comp_reason']??null,'ClaimedPresentationID'=>$a['presentation_id']??null,
                   'UpdatedBy'=>0];
+                foreach (['work_phone'=>'WorkPhone','address_line1'=>'WorkAddress1','address_line2'=>'WorkAddress2','city'=>'WorkCity','region'=>'WorkRegion','postal_code'=>'WorkPostalCode','country'=>'Country'] as $api=>$column) $row[$column]=trim((string)($a[$api]??'')) ?: null;
+                if ((int)($e['GuestFormChinese']??0)!==1 && (int)($e['GuestFormKorean']??0)!==1) $row['NativeName']=null;
                 // Reconciliation can retry after a guest has already confirmed.
                 if (!$old || ($old['ConfirmationStatus']??'')!=='confirmed') {
                     $row['ConfirmationStatus']=$pending?'pending':'confirmed'; $row['ConfirmationToken']=$pending?($a['confirmation_hash']??null):null;
@@ -229,16 +231,37 @@ class PublicPaidRegistrationController extends BaseApiController
         if (!$g || $g['RegistrationOrderID']!==($body['order_id']??'') || !empty($g['DeletedAt'])) return $this->jsonError(404,'registration_not_found');
         $list=(new CompanyGuestListsModel())->find((int)$g['InvitedByCompanyID']);
         if (!$list || (int)$list['EventID']!==$eventId) return $this->jsonError(403,'registration_scope_mismatch');
-        if (($g['ConfirmationStatus']??'')==='confirmed') return $this->response->setJSON(['confirmed'=>true,'attendee'=>$this->confirmedProfile($g)]);
         if (!hash_equals((string)$g['ConfirmationToken'],(string)($body['confirmation_hash']??''))) return $this->jsonError(403,'confirmation_access_denied');
+        if ((new EventModel())->isLocked($eventId)) return $this->jsonError(423,'event_closed');
         $a=$body['attendee']??[];
         $row=['GivenName'=>$a['first_name']??$g['GivenName'],'FamilyName'=>$a['last_name']??$g['FamilyName'],'Nickname'=>$a['nickname']?:null,
           'NativeName'=>$a['native_name']?:null,'NameOnBadge'=>EventGuestModel::badgeName($a['nickname']??null,$a['first_name']??null),
           'Company'=>$g['Type']==='Companion'?null:($a['company']??$g['Company']),'Title'=>$a['title']??$g['Title'],'Mobile'=>$a['mobile']??$g['Mobile'],
-          'ConfirmationStatus'=>'confirmed','ConfirmationToken'=>null,'ConfirmedAt'=>date('Y-m-d H:i:s'),'UpdatedBy'=>0];
+          'ConfirmationStatus'=>'confirmed','ConfirmedAt'=>date('Y-m-d H:i:s'),'UpdatedBy'=>0];
+        foreach (['work_phone'=>'WorkPhone','address_line1'=>'WorkAddress1','address_line2'=>'WorkAddress2','city'=>'WorkCity','region'=>'WorkRegion','postal_code'=>'WorkPostalCode','country'=>'Country'] as $api=>$column) $row[$column]=trim((string)($a[$api]??'')) ?: null;
+        $event=(new EventModel())->find($eventId); if ((int)($event['GuestFormChinese']??0)!==1 && (int)($event['GuestFormKorean']??0)!==1) $row['NativeName']=null;
         if (!$model->update((int)$g['GuestID'],$row)) return $this->jsonError(500,'confirmation_save_failed');
         if ($g['Type']==='Companion' && !empty($g['ContactID'])) (new ContactModel())->update((int)$g['ContactID'],['EmailPermission'=>0]);
         return $this->response->setJSON(['confirmed'=>true,'attendee'=>$this->confirmedProfile(array_merge($g,$row))]);
+    }
+    public function emergency(int $eventId)
+    {
+        if ($deny=$this->hmacOnly()) return $deny;
+        $body=$this->request->getJSON(true)??[];
+        $model=new EventGuestModel(); $g=$model->where('RegistrationOrderAttendeeID',(string)($body['attendee_id']??''))->where('RegistrationOrderID',(string)($body['order_id']??''))->first();
+        if (!$g || !empty($g['DeletedAt'])) return $this->jsonError(404,'registration_not_found');
+        $list=(new CompanyGuestListsModel())->find((int)$g['InvitedByCompanyID']);
+        if (!$list || (int)$list['EventID']!==$eventId) return $this->jsonError(403,'registration_scope_mismatch');
+        $details=\App\Libraries\RegistrationEmergency::read($g,$eventId);
+        if (($body['operation']??'read')==='save') {
+            if ($details['closed']) return $this->jsonError(423,'event_closed');
+            $name=trim((string)($body['name']??'')); $phone=trim((string)($body['phone']??''));
+            if (mb_strlen($name)>100 || mb_strlen($phone)>50 || (($name==='')!==($phone==='')) || ($phone!=='' && !preg_match('/^\+[1-9][0-9 () .-]{5,49}$/',$phone))) return $this->jsonError(422,'invalid_emergency_contact');
+            if (!$model->update((int)$g['GuestID'],['EmergencyContactName'=>$name?:null,'EmergencyContactPhone'=>$phone?:null])) return $this->jsonError(500,'emergency_save_failed');
+            $details=\App\Libraries\RegistrationEmergency::read(array_merge($g,['EmergencyContactName'=>$name,'EmergencyContactPhone'=>$phone]),$eventId);
+        }
+        $this->response->setHeader('Cache-Control','private, no-store');
+        return $this->response->setJSON(['data'=>$details]);
     }
     private function confirmedProfile(array $g): array
     {

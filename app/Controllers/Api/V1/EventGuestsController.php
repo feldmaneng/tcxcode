@@ -100,6 +100,10 @@ class EventGuestsController extends BaseApiController
         if (array_key_exists('BadgePrintCount', $row)) {
             $out['badge_print_count'] = (int) $row['BadgePrintCount'];
         }
+        if ($privileged && (array_key_exists('EmergencyContactName', $row) || array_key_exists('EmergencyContactPhone', $row))) {
+            $list = (new CompanyGuestListsModel())->find((int) ($row['InvitedByCompanyID'] ?? 0));
+            if ($list) $out['emergency_contact'] = \App\Libraries\RegistrationEmergency::read($row, (int) $list['EventID']);
+        }
         $out['deleted'] = !empty($row['DeletedAt']) ? 1 : 0;
         foreach (['id', 'company_guest_lists_id', 'banquet', 'golf', 'added_by', 'updated_by', 'deleted_by', 'related', 'email_suppressed'] as $k) {
             if (array_key_exists($k, $out) && $out[$k] !== null && $out[$k] !== '') {
