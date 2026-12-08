@@ -36,6 +36,8 @@ class EventGuestModel extends Model
         'RegisteredByContactID', 'ComplimentaryReason', 'ClaimedPresentationID',
         'ReplacedByGuestID', 'ReplacesGuestID',
         'RegistrationOrderAttendeeID',
+        'WorkPhone', 'WorkAddress1', 'WorkAddress2', 'WorkCity', 'WorkRegion', 'WorkPostalCode', 'Country',
+        'EmergencyContactName', 'EmergencyContactPhone',
     ];
 
     /** NameOnBadge = Nickname when non-empty, otherwise GivenName. */

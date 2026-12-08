@@ -257,7 +257,7 @@ class PublicPaidRegistrationController extends BaseApiController
             if ($details['closed']) return $this->jsonError(423,'event_closed');
             $name=trim((string)($body['name']??'')); $phone=trim((string)($body['phone']??''));
             if (mb_strlen($name)>100 || mb_strlen($phone)>50 || (($name==='')!==($phone==='')) || ($phone!=='' && !preg_match('/^\+[1-9][0-9 () .-]{5,49}$/',$phone))) return $this->jsonError(422,'invalid_emergency_contact');
-            if (!$model->update((int)$g['GuestID'],['EmergencyContactName'=>$name?:null,'EmergencyContactPhone'=>$phone?:null])) return $this->jsonError(500,'emergency_save_failed');
+            if (!\Config\Database::connect('registration')->table('guests')->where('GuestID',(int)$g['GuestID'])->update(['EmergencyContactName'=>$name!==''?$name:null,'EmergencyContactPhone'=>$phone!==''?$phone:null])) return $this->jsonError(500,'emergency_save_failed');
             $details=\App\Libraries\RegistrationEmergency::read(array_merge($g,['EmergencyContactName'=>$name,'EmergencyContactPhone'=>$phone]),$eventId);
         }
         $this->response->setHeader('Cache-Control','private, no-store');
