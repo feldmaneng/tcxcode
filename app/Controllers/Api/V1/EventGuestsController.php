@@ -331,6 +331,47 @@ class EventGuestsController extends BaseApiController
         return $errors;
     }
 
+    /**
+     * Attendees of the same event on other guest lists (including paid online
+     * registration) whose email matches this list's related domains. Returns
+     * only name, company and job title, never contact details.
+     *
+     * @return list<array{name:string,company:string,title:string}>
+     */
+    private function relatedAttendees(array $list, int $companyGuestListsId, array $domains): array
+    {
+        $eventId = (int) ($list['EventID'] ?? 0);
+        if ($eventId <= 0 || $domains === []) return [];
+        try {
+            $rows = db_connect('registration')->table('guests g')
+                ->select('g.GivenName, g.FamilyName, g.NativeName, g.Company, g.CN_Company, g.Title, g.Email')
+                ->join('companyguestlists c', 'c.CompanyID = g.InvitedByCompanyID')
+                ->where('c.EventID', $eventId)
+                ->where('c.DeletedAt', null)
+                ->where('g.DeletedAt', null)
+                ->where('g.InvitedByCompanyID !=', $companyGuestListsId)
+                ->get()->getResultArray();
+        } catch (\Throwable $e) {
+            return [];
+        }
+        $out = [];
+        $seen = [];
+        foreach ($rows as $r) {
+            if (RelatedDomains::match($r['Email'] ?? '', $domains) === null) continue;
+            $key = EventGuestModel::normalizeEmail((string) ($r['Email'] ?? ''));
+            if (isset($seen[$key])) continue;
+            $seen[$key] = true;
+            $name = trim(implode(', ', array_filter([trim((string) ($r['FamilyName'] ?? '')), trim((string) ($r['GivenName'] ?? ''))])));
+            $out[] = [
+                'name'    => $name !== '' ? $name : trim((string) ($r['NativeName'] ?? '')),
+                'company' => trim((string) ($r['Company'] ?? '')) ?: trim((string) ($r['CN_Company'] ?? '')),
+                'title'   => trim((string) ($r['Title'] ?? '')),
+            ];
+        }
+        usort($out, fn($a, $b) => strcasecmp($a['name'], $b['name']));
+        return $out;
+    }
+
     /** GET /api/v1/company-guest-lists/{id}/guests */
     public function index(int $companyGuestListsId)
     {
@@ -360,10 +401,14 @@ class EventGuestsController extends BaseApiController
         }
         $domainList = [];
         foreach ($domains as $d => $why) $domainList[] = ['domain' => $d, 'source' => $why];
+        $relatedAttendees = $ctx['registrationModel'] === 'attendee_paid'
+            ? $this->relatedAttendees($ctx['company'], $companyGuestListsId, $domains)
+            : [];
 
         return $this->response->setJSON([
             'data'   => array_map(fn($r) => $this->withRelated($this->dbToApi($r, $ctx['isPrivileged']), $r, $domains), $visibleRows),
             'related_domains' => $domainList,
+            'related_attendees' => $relatedAttendees,
             'counts' => $counts,
             'duplicate_count' => max(0, count($liveRows) - count($visibleLive)),
             'limits' => [
