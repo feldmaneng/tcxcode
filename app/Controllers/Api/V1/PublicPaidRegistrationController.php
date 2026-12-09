@@ -124,9 +124,12 @@ class PublicPaidRegistrationController extends BaseApiController
         $contacts=$this->contacts($email); $c=count($contacts)===1?$contacts[0]:null;
         $coord=$this->coordinator($eventId,$email,$c); $owns=$this->actorOwns($email,$c);
         $guest=$this->liveGuest($eventId,$email);
-        $profile=$c && (!$coord || $owns) ? ['first_name'=>$c['GivenName']??'','last_name'=>$c['FamilyName']??'','nickname'=>$c['Nickname']??'',
-          'native_name'=>$owns?($c['NativeName']??''):'','company'=>$c['Company']??'','title'=>$c['Title']??'',
-          'mobile'=>$owns?($c['Mobile']??''):'','work_phone'=>$c['Phone']??'',
+        // An email address is not proof of identity. Only the authenticated
+        // contact may receive CRM details; secure emailed order links authorize
+        // their saved registration directly and do not use this lookup.
+        $profile=$c && $owns ? ['first_name'=>$c['GivenName']??'','last_name'=>$c['FamilyName']??'','nickname'=>$c['Nickname']??'',
+          'native_name'=>$c['NativeName']??'','company'=>$c['Company']??'','title'=>$c['Title']??'',
+          'mobile'=>$c['Mobile']??'','work_phone'=>$c['Phone']??'',
           'address_line1'=>$c['Address1']??'','address_line2'=>$c['Address2']??'','city'=>$c['City']??'',
           'region'=>$c['State']??'','postal_code'=>$c['PCode']??'','country'=>$c['Country']??''] : null;
         return $this->response->setJSON(['data'=>['coordinator'=>$coord,'sign_in_required'=>$coord&&!$owns,'has_wordpress'=>!empty($c['WordPressID']),
