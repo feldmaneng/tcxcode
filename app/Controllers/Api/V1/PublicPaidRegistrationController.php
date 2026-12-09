@@ -126,7 +126,9 @@ class PublicPaidRegistrationController extends BaseApiController
         $guest=$this->liveGuest($eventId,$email);
         $profile=$c && (!$coord || $owns) ? ['first_name'=>$c['GivenName']??'','last_name'=>$c['FamilyName']??'','nickname'=>$c['Nickname']??'',
           'native_name'=>$owns?($c['NativeName']??''):'','company'=>$c['Company']??'','title'=>$c['Title']??'',
-          'mobile'=>$owns?($c['Mobile']??''):'','country'=>$c['Country']??''] : null;
+          'mobile'=>$owns?($c['Mobile']??''):'','work_phone'=>$c['Phone']??'',
+          'address_line1'=>$c['Address1']??'','address_line2'=>$c['Address2']??'','city'=>$c['City']??'',
+          'region'=>$c['State']??'','postal_code'=>$c['PCode']??'','country'=>$c['Country']??''] : null;
         return $this->response->setJSON(['data'=>['coordinator'=>$coord,'sign_in_required'=>$coord&&!$owns,'has_wordpress'=>!empty($c['WordPressID']),
           'already_registered'=>(bool)$guest,'existing_order_id'=>$owns && preg_match('/^[a-f0-9-]{36}$/i',(string)($guest['RegistrationOrderID']??''))?$guest['RegistrationOrderID']:null,'profile'=>$profile,'authors'=>$coord&&!$owns?[]:$this->authorOffers($e,$c)]]);
     }
