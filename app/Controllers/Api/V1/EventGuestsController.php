@@ -61,12 +61,15 @@ class EventGuestsController extends BaseApiController
         'paid_amount'            => 'PaidAmount',
         'paid_currency'          => 'PaidCurrency',
         'comp_type'              => 'CompType',
+        'work_phone'             => 'WorkPhone',
+        'country'                => 'Country',
+        'registration_order_id'  => 'RegistrationOrderID',
     ];
     private const READONLY_API_FIELDS = [
         'id', 'company_guest_lists_id', 'event_year',
         'added_by', 'updated_by', 'deleted_at', 'deleted_by', 'updated',
         'bounced_at', 'bounce_reason', 'complained_at', 'email_suppressed',
-        'contact_id', 'badge_print_count',
+        'contact_id', 'badge_print_count', 'registration_order_id',
     ];
     /** Only admins / event managers may set these on update. */
     private const PRIVILEGED_API_FIELDS = ['related', 'signup_type', 'notes', 'guest_type', 'no_show', 'business_card', 'tutorial', 'paid_amount', 'paid_currency'];
@@ -630,6 +633,17 @@ class EventGuestsController extends BaseApiController
             foreach (self::PRIVILEGED_API_FIELDS as $f) unset($payload[$f]);
         }
 
+        // Paid registrations (an order and no complimentary type): the pass is
+        // changed only through Registration Adjustment so payment stays balanced.
+        if (self::isPaidRegistration($existing)) {
+            $cur = ['guest_type' => (string) ($existing['Type'] ?? ''), 'tutorial' => (string) ($existing['Tutorial'] ?? ''), 'comp_type' => ''];
+            foreach ($cur as $f => $v) {
+                if (array_key_exists($f, $payload) && (string) ($payload[$f] ?? '') !== $v) {
+                    return $this->jsonError(409, 'paid_registration_locked', ['message' => 'Paid registration — change the pass through Registration Adjustment.']);
+                }
+            }
+        }
+
         $row = $this->apiToDb($payload);
 
         if (array_key_exists('Type', $row)) {
@@ -831,16 +845,46 @@ class EventGuestsController extends BaseApiController
             'UpdatedIP'          => $this->clientIp(),
         ];
         $sim = array_merge($existing, $upd);
-        $check = $this->checkLimits($toId, $to, $sim, $guestId);
         $force = !empty(($this->request->getJSON(true) ?? [])['force']);
-        if ($check !== null && !$force) return $check;
+        $compType = (string) ($existing['CompType'] ?? '');
+        $db = db_connect('registration');
+        $locked = false;
+        if ($toCtx['attendeePaid'] && CompAllowance::isType($compType)) {
+            // Strict complimentary allotment on the destination list, under its row lock.
+            $db->transBegin();
+            $locked = true;
+            $chk = CompAllowance::lockAndCheck($toId, $compType, $guestId);
+            if (!$chk['ok'] && !$force) {
+                $db->transRollback();
+                return $this->jsonError(422, 'comp_limit_reached', [
+                    'comp_type' => $compType, 'limit' => $chk['limit'], 'current' => $chk['used'],
+                    'message' => 'That list has used all its ' . CompAllowance::TYPES[$compType]['label'] . ' complimentary registrations.',
+                ]);
+            }
+        } elseif (!$toCtx['attendeePaid'] || $compType === '') {
+            if (!$toCtx['attendeePaid']) {
+                $check = $this->checkLimits($toId, $to, $sim, $guestId);
+                if ($check !== null && !$force) return $check;
+            }
+        }
 
         $fromName = (string) ($ctx['company']['Company'] ?: $ctx['company']['Name']);
         $toName   = (string) ($to['Company'] ?: $to['Name']);
         $upd['OfficeNotes'] = $this->appendNote($existing['OfficeNotes'] ?? null,
             sprintf('Moved from guest list "%s" (#%d) to "%s" (#%d) by user %d on %s', $fromName, $fromId, $toName, $toId, $ctx['actorId'], date('Y-m-d H:i')));
-        if (!$model->update($guestId, $upd)) return $this->jsonError(422, 'move_failed', $model->errors());
+        if (!$model->update($guestId, $upd)) {
+            if ($locked) $db->transRollback();
+            return $this->jsonError(422, 'move_failed', $model->errors());
+        }
+        if ($locked) $db->transCommit();
         return $this->response->setJSON(['data' => $this->dbToApi($model->find($guestId), true)]);
+    }
+
+    /** A paid registration has an order (or a recorded payment) and no complimentary type. */
+    private static function isPaidRegistration(array $g): bool
+    {
+        if (!empty($g['CompType'])) return false;
+        return !empty($g['RegistrationOrderID']) || (float) ($g['PaidAmount'] ?? 0) > 0;
     }
 
     /** POST /api/v1/guests/{id}/restore — admin / event manager only */
