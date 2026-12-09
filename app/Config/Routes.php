@@ -586,6 +586,7 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
 
         // Account
         $routes->post('change-password',             'AuthController::changePassword');
+        $routes->post('step-up',                     'AuthController::stepUp');
         $routes->post('security-status',             'AuthController::securityStatus');
 
         // WordPress / s2Member SSO token exchange (called by TanStack server)
@@ -920,6 +921,7 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
         $routes->post('(:num)/lookup', 'PublicPaidRegistrationController::lookup/$1');
         $routes->post('(:num)/validate', 'PublicPaidRegistrationController::validateOrder/$1');
         $routes->post('(:num)/guests', 'PublicPaidRegistrationController::upsert/$1');
+        $routes->post('(:num)/adjustment', 'PublicPaidRegistrationController::adjustment/$1');
         $routes->post('(:num)/confirm', 'PublicPaidRegistrationController::confirm/$1');
         $routes->post('(:num)/emergency', 'PublicPaidRegistrationController::emergency/$1');
     });

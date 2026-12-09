@@ -53,7 +53,7 @@ class PublicPaidRegistrationController extends BaseApiController
     {
         return ['id'=>(int)$e['EventID'],'short_name'=>(string)$e['RegistrationShortName'],
           'name'=>(string)($e['FullName'] ?: $e['Name']),'year'=>(int)$e['Year'],
-          'city'=>$e['City']??null,'facility'=>$e['Facility']??null,'start_date'=>$e['StartDate']??null,'end_date'=>$e['EndDate']??null,
+          'city'=>$e['City']??null,'facility'=>$e['Facility']??null,'facility_address'=>$e['FacilityAddress']??null,'start_date'=>$e['StartDate']??null,'end_date'=>$e['EndDate']??null,
           'logo_url'=>null,'chinese'=>(int)($e['GuestFormChinese']??0)===1,'korean'=>(int)($e['GuestFormKorean']??0)===1];
     }
     public function events()
@@ -128,7 +128,7 @@ class PublicPaidRegistrationController extends BaseApiController
           'native_name'=>$owns?($c['NativeName']??''):'','company'=>$c['Company']??'','title'=>$c['Title']??'',
           'mobile'=>$owns?($c['Mobile']??''):'','country'=>$c['Country']??''] : null;
         return $this->response->setJSON(['data'=>['coordinator'=>$coord,'sign_in_required'=>$coord&&!$owns,'has_wordpress'=>!empty($c['WordPressID']),
-          'already_registered'=>(bool)$guest,'profile'=>$profile,'authors'=>$coord&&!$owns?[]:$this->authorOffers($e,$c)]]);
+          'already_registered'=>(bool)$guest,'existing_order_id'=>$owns && preg_match('/^[a-f0-9-]{36}$/i',(string)($guest['RegistrationOrderID']??''))?$guest['RegistrationOrderID']:null,'profile'=>$profile,'authors'=>$coord&&!$owns?[]:$this->authorOffers($e,$c)]]);
     }
     public function validateOrder(int $eventId)
     {
@@ -160,8 +160,10 @@ class PublicPaidRegistrationController extends BaseApiController
             if (!preg_match('/^[a-f0-9-]{36}$/i',$order) || count($attendees)<1 || count($attendees)>50) return $this->jsonError(422,'invalid_order');
             $db->transBegin();
             $lists=new CompanyGuestListsModel();
-            $list=$lists->where('EventID',$eventId)->where('Name','Online Registration')->first();
-            if (!$list) {
+            $requestedList=(int)($body['company_guest_lists_id']??0);
+            $list=$requestedList>0?$lists->where('CompanyID',$requestedList)->where('EventID',$eventId)->first():$lists->where('EventID',$eventId)->where('Name','Online Registration')->first();
+            if ($requestedList>0 && !$list) throw new \RuntimeException('guest_list_scope_mismatch');
+            if (!$list && $requestedList===0) {
                 $listId=$lists->insert(['EventID'=>$eventId,'EventYear'=>$e['Name'].$e['Year'],'Year'=>$e['Year'],'Name'=>'Online Registration','Company'=>'Online Registration',
                   'SecretKey'=>CompanyGuestListsModel::newToken(),'InviteCount'=>null,'EmployeeCount'=>null,'BanquetCount'=>null,'GolfCount'=>null]);
                 if (!$listId) throw new \RuntimeException('guest_list_failed');
@@ -243,6 +245,44 @@ class PublicPaidRegistrationController extends BaseApiController
         if (!$model->update((int)$g['GuestID'],$row)) return $this->jsonError(500,'confirmation_save_failed');
         if ($g['Type']==='Companion' && !empty($g['ContactID'])) (new ContactModel())->update((int)$g['ContactID'],['EmailPermission'=>0]);
         return $this->response->setJSON(['confirmed'=>true,'attendee'=>$this->confirmedProfile(array_merge($g,$row))]);
+    }
+    /** Trusted staff callback after the Author Portal adjustment commits. */
+    public function adjustment(int $eventId)
+    {
+        if ($deny=$this->hmacOnly()) return $deny;
+        $selfService=!empty(($this->request->getJSON(true)??[])['self_service']);
+        if (!$selfService && !$this->publicationStaff($eventId)) return $this->jsonError(403,'pricing_staff_required');
+        $body=$this->request->getJSON(true)??[];
+        $model=new EventGuestModel();
+        $g=$model->withDeleted()->where('RegistrationOrderAttendeeID',(string)($body['attendee_id']??''))->where('RegistrationOrderID',(string)($body['order_id']??''))->first();
+        if (!$g) return $this->jsonError(404,'registration_not_found');
+        $list=(new CompanyGuestListsModel())->find((int)$g['InvitedByCompanyID']);
+        if (!$list || (int)$list['EventID']!==$eventId) return $this->jsonError(403,'registration_scope_mismatch');
+        $after=$body['after']??[];
+        $actor=ApiAuthContext::actingUserId();
+        if ($selfService && !empty($after['cancelled'])) return $this->jsonError(403,'self_service_cancel_forbidden');
+        if (!empty($after['swap'])) {
+            $new=$after['new_attendee']??[]; $newId=(string)($new['id']??''); $email=EventGuestModel::normalizeEmail($new['email']??'');
+            if (!preg_match('/^[a-f0-9-]{36}$/i',$newId) || !filter_var($email,FILTER_VALIDATE_EMAIL) || trim((string)($new['first_name']??''))==='' || trim((string)($new['last_name']??''))==='') return $this->jsonError(422,'invalid_replacement_attendee');
+            $existing=$this->liveGuest($eventId,$email);
+            if ($existing && (int)$existing['GuestID']!==(int)$g['GuestID']) return $this->jsonError(409,'already_registered');
+            $matches=$this->contacts($email); if (count($matches)>1) return $this->jsonError(409,'ambiguous_crm_email');
+            $contact=$matches[0]??null;
+            if (!$contact) {
+                $cm=new ContactModel(); $cid=$cm->insert(['Email'=>$email,'GivenName'=>$new['first_name'],'FamilyName'=>$new['last_name'],'Nickname'=>$new['nickname']?:null,'NativeName'=>$new['native_name']?:null,'Company'=>$g['Company'],'Active'=>1,'EmailPermission'=>0,'Source'=>'Registration Swap','DBuser'=>'registration']);
+                if (!$cid) return $this->jsonError(422,'crm_create_failed'); $contact=$cm->find($cid);
+            }
+            $row=['RegistrationOrderAttendeeID'=>$newId,'ContactID'=>(int)$contact['ContactID'],'Email'=>$email,'GivenName'=>$new['first_name'],'FamilyName'=>$new['last_name'],'Nickname'=>$new['nickname']?:null,'NativeName'=>$new['native_name']?:null,
+              'NameOnBadge'=>EventGuestModel::badgeName($new['nickname']??null,$new['first_name']??null),'ConfirmationStatus'=>'pending','ConfirmationToken'=>$new['confirmation_hash']??null,'ConfirmedAt'=>null,'UpdatedBy'=>$actor,'DeletedAt'=>null,'DeletedBy'=>null,'DeletedIP'=>null];
+        } elseif (!empty($after['cancelled'])) {
+            $row=['DeletedAt'=>date('Y-m-d H:i:s'),'DeletedBy'=>$actor,'DeletedIP'=>$this->clientIp(),'UpdatedBy'=>$actor];
+        } else {
+            $type=(string)($after['attendee_type']??'');
+            if (!in_array($type,['Professional','Exhibitor','EXPO','Student'],true)) return $this->jsonError(422,'invalid_attendee_type');
+            $row=['Type'=>$type,'Tutorial'=>!empty($after['tutorial'])?'Yes':'No','UpdatedBy'=>$actor,'DeletedAt'=>null,'DeletedBy'=>null,'DeletedIP'=>null];
+        }
+        if (!$model->update((int)$g['GuestID'],$row)) return $this->jsonError(422,'adjustment_guest_update_failed');
+        return $this->response->setJSON(['data'=>['id'=>(int)$g['GuestID'],'guest_type'=>$after['attendee_type']??$g['Type'],'tutorial'=>!empty($after['tutorial']),'deleted'=>!empty($after['cancelled'])]]);
     }
     public function emergency(int $eventId)
     {

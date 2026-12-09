@@ -337,9 +337,9 @@ class EventGuestsController extends BaseApiController
     /**
      * Attendees of the same event on other guest lists (including paid online
      * registration) whose email matches this list's related domains. Returns
-     * only name, company and job title, never contact details.
+     * only name, company, job title and email; never order or private contact details.
      *
-     * @return list<array{name:string,company:string,title:string}>
+     * @return list<array{name:string,company:string,title:string,email:string}>
      */
     private function relatedAttendees(array $list, int $companyGuestListsId, array $domains): array
     {
@@ -369,6 +369,7 @@ class EventGuestsController extends BaseApiController
                 'name'    => $name !== '' ? $name : trim((string) ($r['NativeName'] ?? '')),
                 'company' => trim((string) ($r['Company'] ?? '')) ?: trim((string) ($r['CN_Company'] ?? '')),
                 'title'   => trim((string) ($r['Title'] ?? '')),
+                'email'   => EventGuestModel::normalizeEmail((string) ($r['Email'] ?? '')),
             ];
         }
         usort($out, fn($a, $b) => strcasecmp($a['name'], $b['name']));
@@ -409,7 +410,13 @@ class EventGuestsController extends BaseApiController
             : [];
 
         return $this->response->setJSON([
-            'data'   => array_map(fn($r) => $this->withRelated($this->dbToApi($r, $ctx['isPrivileged']), $r, $domains), $visibleRows),
+            'data'   => array_map(function ($r) use ($ctx, $domains) {
+                $api = $this->withRelated($this->dbToApi($r, $ctx['isPrivileged']), $r, $domains);
+                $allowed = $this->canManagePaidGuest($ctx, $r);
+                $api['can_edit_profile'] = $allowed;
+                $api['can_remove'] = $allowed;
+                return $api;
+            }, $visibleRows),
             'related_domains' => $domainList,
             'related_attendees' => $relatedAttendees,
             'counts' => $counts,
@@ -485,6 +492,11 @@ class EventGuestsController extends BaseApiController
         if ($ctx['eventLocked'] && !$ctx['isPrivileged']) return $this->jsonError(423, 'event_locked');
 
         $payload = (array) $this->request->getJSON(true);
+        if ($ctx['attendeePaid'] && !$ctx['isPrivileged']) {
+            $payload = array_intersect_key($payload, array_flip([
+                'given_name', 'family_name', 'native_name', 'email', 'company', 'comp_type',
+            ]));
+        }
         $row     = $this->apiToDb($payload);
         if (!$ctx['isPrivileged']) unset($row['NoShow']);
         $row['InvitedByCompanyID'] = $companyGuestListsId;
@@ -628,8 +640,18 @@ class EventGuestsController extends BaseApiController
 
         $payload = (array) $this->request->getJSON(true);
 
-        // Guest-list managers cannot change privileged fields after creation.
-        if (!$ctx['isPrivileged']) {
+        if ($ctx['attendeePaid'] && !$this->canManagePaidGuest($ctx, $existing)) {
+            return $this->jsonError(403, 'registration_manager_scope');
+        }
+        // Attendee Paid managers edit profile/contact fields only. Package,
+        // allotment, banquet/golf, payment and audit fields are never accepted.
+        if ($ctx['attendeePaid'] && !$ctx['isPrivileged']) {
+            $payload = array_intersect_key($payload, array_flip([
+                'given_name', 'family_name', 'native_name', 'email', 'company',
+                'cn_company', 'title', 'mobile', 'wechat_id', 'kakao_id',
+                'work_phone', 'country',
+            ]));
+        } elseif (!$ctx['isPrivileged']) {
             foreach (self::PRIVILEGED_API_FIELDS as $f) unset($payload[$f]);
         }
 
@@ -742,6 +764,7 @@ class EventGuestsController extends BaseApiController
         $ctx = $this->loadContext($companyId);
         if (!$ctx) return $this->response;
         if ($ctx['eventLocked'] && !$ctx['isPrivileged']) return $this->jsonError(423, 'event_locked');
+        if ($ctx['attendeePaid'] && !$ctx['isPrivileged']) return $this->jsonError(403, 'profile_edit_only');
         if (!empty($existing['DeletedAt'])) return $this->jsonError(409, 'guest_removed');
 
         $payload = (array) $this->request->getJSON(true);
@@ -770,6 +793,7 @@ class EventGuestsController extends BaseApiController
         $ctx = $this->loadContext($companyId);
         if (!$ctx) return $this->response;
         if (!$ctx['golfEnabled']) return $this->jsonError(422, 'golf_disabled');
+        if ($ctx['attendeePaid'] && !$ctx['isPrivileged']) return $this->jsonError(403, 'profile_edit_only');
         if ($ctx['eventLocked'] && !$ctx['isPrivileged']) return $this->jsonError(423, 'event_locked');
         if (!empty($existing['DeletedAt'])) return $this->jsonError(409, 'guest_removed');
 
@@ -798,6 +822,7 @@ class EventGuestsController extends BaseApiController
         $ctx = $this->loadContext((int) ($existing['InvitedByCompanyID'] ?? 0));
         if (!$ctx) return $this->response;
         if ($ctx['eventLocked'] && !$ctx['isPrivileged']) return $this->jsonError(423, 'event_locked');
+        if ($ctx['attendeePaid'] && !$this->canManagePaidGuest($ctx, $existing)) return $this->jsonError(403, 'registration_manager_scope');
 
         $model->update($guestId, [
             'DeletedAt' => date('Y-m-d H:i:s'),
@@ -878,6 +903,15 @@ class EventGuestsController extends BaseApiController
         }
         if ($locked) $db->transCommit();
         return $this->response->setJSON(['data' => $this->dbToApi($model->find($guestId), true)]);
+    }
+
+    /** Attendee Paid managers may touch only their own additions or complimentary guests. */
+    private function canManagePaidGuest(array $ctx, array $guest): bool
+    {
+        if ($ctx['isPrivileged']) return true;
+        if (!$ctx['attendeePaid']) return true;
+        return (int) ($guest['AddedBy'] ?? 0) === (int) $ctx['actorId']
+            || CompAllowance::isType((string) ($guest['CompType'] ?? ''));
     }
 
     /** A paid registration has an order (or a recorded payment) and no complimentary type. */

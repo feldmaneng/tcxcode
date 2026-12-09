@@ -424,7 +424,6 @@ class PublicGuestRegistrationController extends BaseApiController
         if ((int) ($db->query('SELECT GET_LOCK(?,10) AS acquired', [$lock])->getRowArray()['acquired'] ?? 0) !== 1) return $this->jsonError(409, 'registration_busy');
         try {
             $db->transBegin();
-            $check = \App\Libraries\CompAllowance::lockAndCheck($companyId, $type);
             $model = new EventGuestModel();
             $old = $model->withDeleted()->where('RegistrationOrderAttendeeID', $p['attendee_id'])->first();
             if ($old) {
@@ -434,14 +433,22 @@ class PublicGuestRegistrationController extends BaseApiController
                 // Retry only reads back: never replace corrected details or consume another pass.
                 $db->transCommit(); return $this->response->setJSON(['data' => $this->guestDbToApi($old)]);
             }
+            $quick = $model->liveByEmailInEvent($eventYear, $row['Email'], null, $companyId);
+            if ($quick && (!empty($quick['RegistrationOrderID']) || !empty($quick['RegistrationOrderAttendeeID']) || ($quick['CompType'] ?? '') !== $type)) $quick = null;
+            $check = $quick ? ['ok' => true] : \App\Libraries\CompAllowance::lockAndCheck($companyId, $type);
             $blocked = $this->portalStatus($event);
             if ($blocked || !$check['ok']) {
                 $db->transRollback(); return $this->jsonError(423, 'registration_closed', ['message' => $blocked['message'] ?? 'This complimentary allotment has been used.']);
             }
-            if ($model->liveByEmailInEvent($eventYear, $row['Email'], null, $companyId)) {
+            if (!$quick && $model->liveByEmailInEvent($eventYear, $row['Email'], null, $companyId)) {
                 $db->transRollback(); return $this->jsonError(409, 'already_attending', ['message' => 'This email is already registered for this event.']);
             }
             $row = \App\Libraries\CompAllowance::applyToGuest($row, $type);
+            $resultType = (string) ($p['attendee_type'] ?? '');
+            $allowedTypes = $type === 'staff' ? ['Exhibitor', 'Professional'] : [$type === 'expo_only' ? 'EXPO' : 'Professional'];
+            if (!in_array($resultType, $allowedTypes, true)) { $db->transRollback(); return $this->jsonError(422, 'invalid_attendee_type'); }
+            $row['Type'] = $resultType;
+            $row['Tutorial'] = !empty($p['tutorial']) ? 'Yes' : ($type === 'prof_tutorial' ? 'Yes' : 'No');
             $row = array_merge($row, ['InvitedByCompanyID' => $companyId, 'EventYear' => $eventYear,
                 'RegistrationOrderID' => $p['order_id'], 'RegistrationOrderAttendeeID' => $p['attendee_id'],
                 'Nickname' => trim((string) ($p['nickname'] ?? '')) ?: null,
@@ -454,7 +461,11 @@ class PublicGuestRegistrationController extends BaseApiController
             if ((int)($event['GuestFormChinese']??0)!==1 && (int)($event['GuestFormKorean']??0)!==1) $row['NativeName']=null;
             $contactId = $this->matchContactByEmail($row['Email']);
             if ($contactId !== null) $row['ContactID'] = $contactId;
-            $result = $this->saveGuest($model, $row, $eventYear, $companyId);
+            if ($quick) {
+                unset($row['AddedBy'], $row['AddedIP']);
+                if (!$model->update((int) $quick['GuestID'], $row)) { $db->transRollback(); return $this->jsonError(422, 'complimentary_save_failed'); }
+                $result = $this->response->setJSON(['data' => $this->guestDbToApi($model->find((int) $quick['GuestID']))]);
+            } else $result = $this->saveGuest($model, $row, $eventYear, $companyId);
             if ($this->response->getStatusCode() >= 400 || $db->transStatus() === false) {
                 $db->transRollback(); return $this->jsonError(422, 'complimentary_save_failed');
             }

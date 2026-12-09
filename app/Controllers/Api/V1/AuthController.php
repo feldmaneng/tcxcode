@@ -347,6 +347,16 @@ class AuthController extends ResourceController
         return $this->respond(['success' => true]);
     }
 
+    /** Verify the acting staff member without changing their session. */
+    public function stepUp()
+    {
+        $actor = \App\Libraries\ApiAuthContext::actingUserId();
+        $password = (string) ($this->request->getJSON(true)['password'] ?? '');
+        $user = $actor ? (new \App\Models\UserModel())->find($actor) : null;
+        if (!$user || $password === '' || !password_verify($password, (string) ($user['PasswordHash'] ?? ''))) return $this->failUnauthorized('Current password is incorrect');
+        return $this->respond(['success' => true]);
+    }
+
     /**
      * POST /api/v1/auth/security-status
      * Body: { username }
