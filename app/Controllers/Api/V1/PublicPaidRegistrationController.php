@@ -6,6 +6,7 @@ use App\Models\UserModel;
 use App\Models\ContactModel;
 use App\Models\CompanyGuestListsModel;
 use App\Models\EventGuestModel;
+use App\Libraries\CompAllowance;
 use Config\Database;
 
 /** HMAC-only bridge. Prices/paid states are supplied ONLY by the trusted Office
@@ -186,8 +187,9 @@ class PublicPaidRegistrationController extends BaseApiController
             $db->transBegin();
             $lists=new CompanyGuestListsModel();
             $requestedList=(int)($body['company_guest_lists_id']??0);
-            $list=$requestedList>0?$lists->where('CompanyID',$requestedList)->where('EventID',$eventId)->first():$lists->where('EventID',$eventId)->where('Name','Online Registration')->first();
-            if ($requestedList>0 && !$list) throw new \RuntimeException('guest_list_scope_mismatch');
+            $list=$requestedList>0?$lists->where('CompanyID',$requestedList)->first():$lists->where('EventID',$eventId)->where('Name','Online Registration')->first();
+            $listMatches=$list && ((int)($list['EventID']??0)===$eventId || ((int)($list['EventID']??0)===0 && (int)($list['Year']??0)===(int)($e['Year']??0)));
+            if ($requestedList>0 && !$listMatches) throw new \RuntimeException('guest_list_scope_mismatch');
             if (!$list && $requestedList===0) {
                 $listId=$lists->insert(['EventID'=>$eventId,'EventYear'=>$e['Name'].$e['Year'],'Year'=>$e['Year'],'Name'=>'Online Registration','Company'=>'Online Registration',
                   'SecretKey'=>CompanyGuestListsModel::newToken(),'InviteCount'=>null,'EmployeeCount'=>null,'BanquetCount'=>null,'GolfCount'=>null]);
@@ -310,10 +312,76 @@ class PublicPaidRegistrationController extends BaseApiController
             $row=['DeletedAt'=>date('Y-m-d H:i:s'),'DeletedBy'=>$actor,'DeletedIP'=>$this->clientIp(),'UpdatedBy'=>$actor];
         } else {
             $type=(string)($after['attendee_type']??'');
-            if (!in_array($type,['Professional','Exhibitor','EXPO','Student'],true)) return $this->jsonError(422,'invalid_attendee_type');
-            $row=['Type'=>$type,'Tutorial'=>!empty($after['tutorial'])?'Yes':'No','UpdatedBy'=>$actor,'DeletedAt'=>null,'DeletedBy'=>null,'DeletedIP'=>null];
+            $assignment=$after['guest_list']??null;
+            if (is_array($assignment)) {
+                $toId=(int)($assignment['list_id']??0);
+                $rawComp=$assignment['comp_type']??null;
+                $compType=($rawComp===null||$rawComp==='')?null:(string)$rawComp;
+                $event=(new EventModel())->find($eventId);
+                $to=(new CompanyGuestListsModel())->find($toId);
+                $sameEvent=$to && ((int)($to['EventID']??0)===$eventId || ((int)($to['EventID']??0)===0 && $event && (int)($to['Year']??0)===(int)($event['Year']??0)));
+                if ($toId<=0 || !$to || !empty($to['DeletedAt']) || !$sameEvent) return $this->jsonError(422,'different_event');
+                if ($compType!==null && (!CompAllowance::isType($compType) || !CompAllowance::isAttendeePaid($event))) return $this->jsonError(422,'invalid_comp_type');
+                if (!in_array($type,['Professional','Exhibitor','EXPO','Student'],true)) return $this->jsonError(422,'invalid_attendee_type');
+                $db=Database::connect('registration');
+                // The destination row lock serializes comp claims; READ COMMITTED
+                // ensures usage reads see a competing claim that committed while waiting.
+                $db->query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+                $db->transBegin();
+                try {
+                    // Serialize the badge change with the destination allotment lock.
+                    // A retry excludes this guest from its current slot and is idempotent.
+                    $locked=$db->query('SELECT * FROM guests WHERE GuestID = ? FOR UPDATE',[(int)$g['GuestID']])->getRowArray();
+                    if (!$locked || (string)$locked['RegistrationOrderID']!==(string)$body['order_id'] || (string)$locked['RegistrationOrderAttendeeID']!==(string)$body['attendee_id']) throw new \RuntimeException('registration_changed');
+                    $email=EventGuestModel::normalizeEmail($locked['Email']??'');
+                    if ($email!=='') {
+                        $duplicate=$db->table('guests')->where('InvitedByCompanyID',$toId)->where('DeletedAt',null)->where('LOWER(TRIM(Email))',$email)->where('GuestID !=',(int)$g['GuestID'])->countAllResults();
+                        if ($duplicate>0) throw new \RuntimeException('already_attending');
+                    }
+                    if ($compType!==null) {
+                        $chk=CompAllowance::lockAndCheck($toId,$compType,(int)$g['GuestID']);
+                        if (!$chk['ok']) throw new \RuntimeException('comp_limit_reached');
+                    }
+                    $row=['InvitedByCompanyID'=>$toId,'BanquetCompanyID'=>!empty($locked['BanquetCompanyID'])?$toId:null,'GolfCompanyID'=>!empty($locked['GolfCompanyID'])?$toId:null,
+                      'UpdatedBy'=>$actor,'UpdatedIP'=>$this->clientIp(),'Type'=>$type,'Tutorial'=>!empty($after['tutorial'])?'Yes':'No','DeletedAt'=>null,'DeletedBy'=>null,'DeletedIP'=>null];
+                    $row=$compType!==null?CompAllowance::applyToGuest($row,$compType):array_merge($row,['CompType'=>null,'Related'=>0]);
+                    // A paid Tutorial or a Staff-to-Professional upgrade may change the
+                    // visible pass while the original complimentary slot remains consumed.
+                    $row['Type']=$type; $row['Tutorial']=!empty($after['tutorial'])?'Yes':'No';
+                    if ((int)$locked['InvitedByCompanyID']!==$toId || (string)($locked['CompType']??'')!==(string)($compType??'')) {
+                        $fromName=(string)($list['Company']?:$list['Name']); $toName=(string)($to['Company']?:$to['Name']);
+                        $note=sprintf('Registration adjustment moved badge #%d from "%s" (#%d) to "%s" (#%d), comp %s, by user %d on %s',
+                          (int)$g['GuestID'],$fromName,(int)$list['CompanyID'],$toName,$toId,$compType??'none',$actor,date('Y-m-d H:i'));
+                        $row['OfficeNotes']=trim((string)($locked['OfficeNotes']??'')."\n".$note);
+                    }
+                    if (!$model->update((int)$g['GuestID'],$row)) throw new \RuntimeException('adjustment_guest_update_failed');
+                    $companionIds=array_values(array_unique(array_filter(array_map('intval',(array)($assignment['companion_guest_ids']??[])),fn($id)=>$id>0)));
+                    if (count($companionIds)>4) throw new \RuntimeException('invalid_companions');
+                    foreach ($companionIds as $companionId) {
+                        $companion=$db->query('SELECT * FROM guests WHERE GuestID = ? FOR UPDATE',[$companionId])->getRowArray();
+                        if (!$companion || !empty($companion['DeletedAt']) || (string)$companion['RegistrationOrderID']!==(string)$body['order_id'] || (string)$companion['Type']!=='Companion') throw new \RuntimeException('invalid_companions');
+                        $companionEmail=EventGuestModel::normalizeEmail($companion['Email']??'');
+                        if ($companionEmail!=='' && $db->table('guests')->where('InvitedByCompanyID',$toId)->where('DeletedAt',null)->where('LOWER(TRIM(Email))',$companionEmail)->where('GuestID !=',$companionId)->countAllResults()>0) throw new \RuntimeException('already_attending');
+                        if (!$model->update($companionId,['InvitedByCompanyID'=>$toId,'BanquetCompanyID'=>!empty($companion['BanquetCompanyID'])?$toId:null,'GolfCompanyID'=>!empty($companion['GolfCompanyID'])?$toId:null,'UpdatedBy'=>$actor,'UpdatedIP'=>$this->clientIp()])) throw new \RuntimeException('companion_move_failed');
+                    }
+                    if ($db->transStatus()===false) throw new \RuntimeException('adjustment_guest_list_failed');
+                    $db->transCommit();
+                    $row=[];
+                } catch (\Throwable $e) {
+                    $db->transRollback();
+                    $code=$e->getMessage();
+                    if (in_array($code,['comp_limit_reached','already_attending','different_event','invalid_companions'],true)) return $this->jsonError(422,$code);
+                    return $this->jsonError(422,'adjustment_guest_list_failed');
+                }
+            } elseif ($type==='') {
+                // Financial-only custom charges/credits need no CI4 badge update.
+                $row=[];
+            } else {
+                if (!in_array($type,['Professional','Exhibitor','EXPO','Student'],true)) return $this->jsonError(422,'invalid_attendee_type');
+                $row=['Type'=>$type,'Tutorial'=>!empty($after['tutorial'])?'Yes':'No','UpdatedBy'=>$actor,'DeletedAt'=>null,'DeletedBy'=>null,'DeletedIP'=>null];
+            }
         }
-        if (!$model->update((int)$g['GuestID'],$row)) return $this->jsonError(422,'adjustment_guest_update_failed');
+        if ($row && !$model->update((int)$g['GuestID'],$row)) return $this->jsonError(422,'adjustment_guest_update_failed');
         return $this->response->setJSON(['data'=>['id'=>(int)$g['GuestID'],'guest_type'=>$after['attendee_type']??$g['Type'],'tutorial'=>!empty($after['tutorial']),'deleted'=>!empty($after['cancelled'])]]);
     }
     public function emergency(int $eventId)
