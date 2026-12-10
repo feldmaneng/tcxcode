@@ -408,4 +408,10 @@ class PublicPaidRegistrationController extends BaseApiController
         return ['first_name'=>(string)($g['GivenName']??''),'last_name'=>(string)($g['FamilyName']??''),'nickname'=>(string)($g['Nickname']??''),
           'native_name'=>(string)($g['NativeName']??''),'company'=>(string)($g['Company']??''),'title'=>(string)($g['Title']??''),'mobile'=>(string)($g['Mobile']??'')];
     }
+
+    private function clientIp(): string
+    {
+        $ip = $this->request->getIPAddress();
+        return filter_var($ip, FILTER_VALIDATE_IP) ? $ip : '127.0.0.1';
+    }
 }
