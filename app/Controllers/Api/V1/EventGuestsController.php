@@ -315,7 +315,7 @@ class EventGuestsController extends BaseApiController
      * Validates required fields on the merged row.
      * @return array<string,string> field => message (empty when valid)
      */
-    private function validateRequired(array $row): array
+    private function validateRequired(array $row, bool $isAttendeePaid = false): array
     {
         $errors = [];
         $val = fn(string $k) => trim((string) ($row[$k] ?? ''));
@@ -324,8 +324,10 @@ class EventGuestsController extends BaseApiController
         if ($email === '') $errors['email'] = 'Email is required';
         elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) $errors['email'] = 'Email is not a valid address';
 
-        if ($val('Title') === '') $errors['title'] = 'Job title is required';
-        if ($val('Mobile') === '') $errors['mobile'] = 'Mobile phone is required';
+        // Attendee Paid invitations reserve the complimentary pass; the attendee
+        // supplies their job title and mobile while completing registration.
+        if (!$isAttendeePaid && $val('Title') === '') $errors['title'] = 'Job title is required';
+        if (!$isAttendeePaid && $val('Mobile') === '') $errors['mobile'] = 'Mobile phone is required';
         if ($val('Company') === '' && $val('CN_Company') === '') {
             $errors['company'] = 'Company or Chinese company name is required';
         }
@@ -536,12 +538,13 @@ class EventGuestsController extends BaseApiController
 
         // Related is derived from Type: Exhibitor Staff => 1, Professional => 0.
         $row['Related'] = $row['Type'] === EventGuestModel::TYPE_EXHIBITOR ? 1 : 0;
+        $row['NameOnBadge'] = EventGuestModel::badgeName($row['Nickname'] ?? null, $row['GivenName'] ?? null);
         if ($ctx['attendeePaid']) $row['BanquetCompanyID'] = null;
 
         if (!array_key_exists('Email', $row) || $row['Email'] === null) $row['Email'] = '';
         $row['Email'] = EventGuestModel::normalizeEmail($row['Email']);
 
-        $errors = $this->validateRequired($row);
+        $errors = $this->validateRequired($row, $ctx['attendeePaid']);
         if ($errors !== []) return $this->jsonError(422, 'validation_failed', $errors);
 
         $model     = new EventGuestModel();
@@ -719,7 +722,7 @@ class EventGuestsController extends BaseApiController
 
         $candidate = array_merge($existing, $row);
 
-        $errors = $this->validateRequired($candidate);
+        $errors = $this->validateRequired($candidate, $ctx['attendeePaid']);
         if ($errors !== []) return $this->jsonError(422, 'validation_failed', $errors);
 
         $clash = $model->liveByEmailInEvent(
