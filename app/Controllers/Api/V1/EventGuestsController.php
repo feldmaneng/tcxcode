@@ -31,6 +31,7 @@ class EventGuestsController extends BaseApiController
         'company_guest_lists_id' => 'InvitedByCompanyID',
         'given_name'             => 'GivenName',
         'family_name'            => 'FamilyName',
+        'nickname'               => 'Nickname',
         'native_name'            => 'NativeName',
         'email'                  => 'Email',
         'company'                => 'Company',
@@ -410,6 +411,7 @@ class EventGuestsController extends BaseApiController
             : [];
 
         return $this->response->setJSON([
+            'event_id' => (int) ($ctx['company']['EventID'] ?? 0),
             'data'   => array_map(function ($r) use ($ctx, $domains) {
                 $api = $this->withRelated($this->dbToApi($r, $ctx['isPrivileged']), $r, $domains);
                 $allowed = $this->canManagePaidGuest($ctx, $r);
@@ -494,7 +496,7 @@ class EventGuestsController extends BaseApiController
         $payload = (array) $this->request->getJSON(true);
         if ($ctx['attendeePaid'] && !$ctx['isPrivileged']) {
             $payload = array_intersect_key($payload, array_flip([
-                'given_name', 'family_name', 'native_name', 'email', 'company', 'comp_type',
+                'given_name', 'family_name', 'nickname', 'native_name', 'email', 'company', 'comp_type',
             ]));
         }
         $row     = $this->apiToDb($payload);
@@ -647,7 +649,7 @@ class EventGuestsController extends BaseApiController
         // allotment, banquet/golf, payment and audit fields are never accepted.
         if ($ctx['attendeePaid'] && !$ctx['isPrivileged']) {
             $payload = array_intersect_key($payload, array_flip([
-                'given_name', 'family_name', 'native_name', 'email', 'company',
+                'given_name', 'family_name', 'nickname', 'native_name', 'email', 'company',
                 'cn_company', 'title', 'mobile', 'wechat_id', 'kakao_id',
                 'work_phone', 'country',
             ]));
@@ -690,6 +692,7 @@ class EventGuestsController extends BaseApiController
             $row['Email'] = EventGuestModel::normalizeEmail($row['Email']);
         }
 
+        if (array_key_exists('GivenName',$row) || array_key_exists('Nickname',$row)) $row['NameOnBadge'] = EventGuestModel::badgeName($row['Nickname'] ?? $existing['Nickname'] ?? null, $row['GivenName'] ?? $existing['GivenName'] ?? null);
         $row['UpdatedBy'] = $ctx['actorId'];
         $row['UpdatedIP'] = $this->clientIp();
 
@@ -751,7 +754,11 @@ class EventGuestsController extends BaseApiController
         } elseif (!$model->update($guestId, $row)) {
             return $this->jsonError(422, 'update_failed', $model->errors());
         }
-        return $this->response->setJSON(['data' => $this->dbToApi($model->find($guestId), $ctx['isPrivileged'])]);
+        $badgeChanged = false;
+        if ((int) ($existing['BadgePrintCount'] ?? 0) > 0) {
+            foreach (['GivenName','FamilyName','Nickname','Company','Email'] as $field) if (array_key_exists($field,$row) && (string)($row[$field]??'') !== (string)($existing[$field]??'')) $badgeChanged = true;
+        }
+        return $this->response->setJSON(['data' => $this->dbToApi($model->find($guestId), $ctx['isPrivileged']), 'badge_notice'=>$badgeChanged]);
     }
 
     /** POST /api/v1/guests/{id}/banquet  body: { banquet: 0|1 } */
@@ -822,7 +829,7 @@ class EventGuestsController extends BaseApiController
         $ctx = $this->loadContext((int) ($existing['InvitedByCompanyID'] ?? 0));
         if (!$ctx) return $this->response;
         if ($ctx['eventLocked'] && !$ctx['isPrivileged']) return $this->jsonError(423, 'event_locked');
-        if ($ctx['attendeePaid'] && !$this->canManagePaidGuest($ctx, $existing)) return $this->jsonError(403, 'registration_manager_scope');
+        if ($ctx['attendeePaid'] && !$ctx['isPrivileged']) return $this->jsonError(403, 'use_registration_cancellation', ['message'=>'Contact Office or use the complimentary registration cancellation action before the On-Site date.']);
 
         $model->update($guestId, [
             'DeletedAt' => date('Y-m-d H:i:s'),

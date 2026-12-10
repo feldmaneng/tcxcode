@@ -256,15 +256,22 @@ class PublicPaidRegistrationController extends BaseApiController
     {
         if ($deny=$this->hmacOnly()) return $deny;
         $selfService=!empty(($this->request->getJSON(true)??[])['self_service']);
-        if (!$selfService && !$this->publicationStaff($eventId)) return $this->jsonError(403,'pricing_staff_required');
+        $managerDeadline=($this->request->getJSON(true)??[])['manager_deadline']??null;
+        if (!$selfService && !$managerDeadline && !$this->publicationStaff($eventId)) return $this->jsonError(403,'pricing_staff_required');
         $body=$this->request->getJSON(true)??[];
         $model=new EventGuestModel();
         $g=$model->withDeleted()->where('RegistrationOrderAttendeeID',(string)($body['attendee_id']??''))->where('RegistrationOrderID',(string)($body['order_id']??''))->first();
+        if (!$g && !empty($body['after']['swap'])) $g=$model->withDeleted()->where('RegistrationOrderAttendeeID',(string)($body['after']['new_attendee']['id']??''))->where('RegistrationOrderID',(string)($body['order_id']??''))->first();
         if (!$g) return $this->jsonError(404,'registration_not_found');
         $list=(new CompanyGuestListsModel())->find((int)$g['InvitedByCompanyID']);
         if (!$list || (int)$list['EventID']!==$eventId) return $this->jsonError(403,'registration_scope_mismatch');
         $after=$body['after']??[];
         $actor=ApiAuthContext::actingUserId();
+        if ($managerDeadline) {
+            $deadline=strtotime((string)$managerDeadline);
+            $event=(new EventModel())->find($eventId);
+            if (!$actor || !$deadline || time()>=$deadline || empty($g['CompType']) || (int)$g['GuestID']!==(int)($body['manager_guest_id']??0) || !(new \App\Models\CompanyGuestListsManagerModel())->userManages($actor,(int)$list['CompanyID']) || !$event || (int)($event['RegistrationOpen']??0)!==1 || (new EventModel())->isLocked($eventId) || (empty($after['cancelled']) && empty($after['swap']))) return $this->jsonError(403,'manager_comp_scope_required');
+        }
         if ($selfService && !empty($after['cancelled'])) return $this->jsonError(403,'self_service_cancel_forbidden');
         if (!empty($after['swap'])) {
             $new=$after['new_attendee']??[]; $newId=(string)($new['id']??''); $email=EventGuestModel::normalizeEmail($new['email']??'');
@@ -278,7 +285,7 @@ class PublicPaidRegistrationController extends BaseApiController
                 if (!$cid) return $this->jsonError(422,'crm_create_failed'); $contact=$cm->find($cid);
             }
             $row=['RegistrationOrderAttendeeID'=>$newId,'ContactID'=>(int)$contact['ContactID'],'Email'=>$email,'GivenName'=>$new['first_name'],'FamilyName'=>$new['last_name'],'Nickname'=>$new['nickname']?:null,'NativeName'=>$new['native_name']?:null,
-              'NameOnBadge'=>EventGuestModel::badgeName($new['nickname']??null,$new['first_name']??null),'ConfirmationStatus'=>'pending','ConfirmationToken'=>$new['confirmation_hash']??null,'ConfirmedAt'=>null,'UpdatedBy'=>$actor,'DeletedAt'=>null,'DeletedBy'=>null,'DeletedIP'=>null];
+              'NameOnBadge'=>EventGuestModel::badgeName($new['nickname']??null,$new['first_name']??null),'ConfirmationStatus'=>'pending','ConfirmationToken'=>$new['confirmation_hash']??null,'ConfirmedAt'=>null,'EmergencyContactName'=>null,'EmergencyContactPhone'=>null,'UpdatedBy'=>$actor,'DeletedAt'=>null,'DeletedBy'=>null,'DeletedIP'=>null];
         } elseif (!empty($after['cancelled'])) {
             $row=['DeletedAt'=>date('Y-m-d H:i:s'),'DeletedBy'=>$actor,'DeletedIP'=>$this->clientIp(),'UpdatedBy'=>$actor];
         } else {

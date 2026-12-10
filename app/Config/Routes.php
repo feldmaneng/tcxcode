@@ -842,6 +842,9 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
     // ---------------------------------------------------------------------
     $routes->group('me', ['filter' => ['cors', 'apiAuth', 'audit']], function ($routes) {
         $routes->post('modules', 'MeController::modules');
+        $routes->post('registrations', 'MeController::registrations');
+        $routes->post('registration-profile', 'MeController::registrationProfile');
+        $routes->post('managed-registration', 'MeController::managedRegistration');
         $routes->post('wikis',   'MeController::wikis');
         $routes->options('(:any)', 'MeController::options', ['filter' => 'cors']);
     });

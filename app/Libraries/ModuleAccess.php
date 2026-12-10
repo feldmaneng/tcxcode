@@ -24,7 +24,9 @@ final class ModuleAccess
     {
         if (isset(self::$cache[$userId])) return self::$cache[$userId];
 
+        if ($userId <= 0) return [];
         $codes = (new UserModuleModel())->codesForUser($userId);
+        if (!in_array('registrations', $codes, true)) $codes[] = 'registrations';
 
         if (in_array('admin', $codes, true)) {
             return self::$cache[$userId] = $codes;
