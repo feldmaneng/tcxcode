@@ -107,11 +107,11 @@ class PublicPaidRegistrationController extends BaseApiController
     private function authorOffers(array $e,?array $contact): array
     {
         if (!$contact) return [];
-        $rows=Database::connect()->table('authors a')->select('p.PresentationID,p.Title,p.CompRegistrationsAllowed,p.CompRegistrationsOverride')
+        $rows=Database::connect()->table('authors a')->select('p.PresentationID,p.Title,p.CompRegistrationsAllowed,p.CompRegistrationsOverride,(SELECT COUNT(*) FROM authors all_authors WHERE all_authors.PresentationID=p.PresentationID) AS AuthorCount',false)
           ->join('presentations p','p.PresentationID=a.PresentationID')->join('sessions s','s.SessionID=p.SessionID','left')
           ->where('a.ContactID',(int)$contact['ContactID'])->groupStart()->where('p.Status','active')->orWhere('p.Status',null)->groupEnd()
           ->groupStart()->where('s.EventID',(int)$e['EventID'])->orGroupStart()->where('p.SessionID',null)->where('p.Event',$e['Name'])->where('p.Year',$e['Year'])->groupEnd()->groupEnd()->distinct()->get()->getResultArray();
-        return array_values(array_map(fn($p)=>['id'=>(int)$p['PresentationID'],'title'=>(string)$p['Title'],
+        return array_values(array_map(fn($p)=>['id'=>(int)$p['PresentationID'],'title'=>(string)$p['Title'],'author_count'=>(int)$p['AuthorCount'],
           'limit'=>max(0,(int)($p['CompRegistrationsOverride']??$p['CompRegistrationsAllowed']??1)),
           'complimentary'=>$p['CompRegistrationsOverride']!==null && (int)$p['CompRegistrationsOverride']>0],$rows));
     }
