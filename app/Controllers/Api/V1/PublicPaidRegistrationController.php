@@ -115,6 +115,24 @@ class PublicPaidRegistrationController extends BaseApiController
           'limit'=>max(0,(int)($p['CompRegistrationsOverride']??$p['CompRegistrationsAllowed']??1)),
           'complimentary'=>$p['CompRegistrationsOverride']!==null && (int)$p['CompRegistrationsOverride']>0],$rows));
     }
+    private function pendingInvitation(?array $guest): bool
+    {
+        // Quick Assign reserves a complimentary pass but has no order/attendee
+        // identity until the invitee completes the full registration form.
+        return $guest !== null
+          && empty($guest['RegistrationOrderID'])
+          && empty($guest['RegistrationOrderAttendeeID'])
+          && in_array((string)($guest['CompType']??''),['prof_tutorial','prof_no_tutorial','expo_only','staff'],true);
+    }
+    private function verifiedInvitation(?array $guest,array $body): bool
+    {
+        // The Office server verifies the expiring recipient-specific HMAC. CI4
+        // additionally binds its trusted authorization to this pending row/type.
+        return $this->pendingInvitation($guest)
+          && ($body['invitation_verified']??false)===true
+          && (int)($body['invitation_guest_id']??0)===(int)($guest['GuestID']??0)
+          && (string)($body['invitation_comp_type']??'')===(string)($guest['CompType']??'');
+    }
     public function lookup(int $eventId)
     {
         if ($deny=$this->hmacOnly()) return $deny;
@@ -122,18 +140,20 @@ class PublicPaidRegistrationController extends BaseApiController
         $body=$this->request->getJSON(true)??[]; $email=EventGuestModel::normalizeEmail($body['email']??'');
         if (!filter_var($email,FILTER_VALIDATE_EMAIL)) return $this->jsonError(422,'invalid_email');
         $contacts=$this->contacts($email); $c=count($contacts)===1?$contacts[0]:null;
-        $coord=$this->coordinator($eventId,$email,$c); $owns=$this->actorOwns($email,$c);
+        $coord=$this->coordinator($eventId,$email,$c);
         $guest=$this->liveGuest($eventId,$email);
-        // An email address is not proof of identity. Only the authenticated
-        // contact may receive CRM details; secure emailed order links authorize
-        // their saved registration directly and do not use this lookup.
+        $pending=$this->pendingInvitation($guest);
+        $owns=$this->actorOwns($email,$c)||$this->verifiedInvitation($guest,$body);
+        // An email address or the shared company link is not proof of identity.
+        // Only a signed-in contact or the Office-verified signed invitation may
+        // receive CRM details. Pending invitations are not completed registrations.
         $profile=$c && $owns ? ['first_name'=>$c['GivenName']??'','last_name'=>$c['FamilyName']??'','nickname'=>$c['Nickname']??'',
           'native_name'=>$c['NativeName']??'','company'=>$c['Company']??'','title'=>$c['Title']??'',
           'mobile'=>$c['Mobile']??'','work_phone'=>$c['Phone']??'',
           'address_line1'=>$c['Address1']??'','address_line2'=>$c['Address2']??'','city'=>$c['City']??'',
           'region'=>$c['State']??'','postal_code'=>$c['PCode']??'','country'=>$c['Country']??''] : null;
         return $this->response->setJSON(['data'=>['coordinator'=>$coord,'sign_in_required'=>$coord&&!$owns,'has_wordpress'=>!empty($c['WordPressID']),
-          'already_registered'=>(bool)$guest,'existing_order_id'=>$owns && preg_match('/^[a-f0-9-]{36}$/i',(string)($guest['RegistrationOrderID']??''))?$guest['RegistrationOrderID']:null,'profile'=>$profile,'authors'=>$coord&&!$owns?[]:$this->authorOffers($e,$c)]]);
+          'already_registered'=>(bool)$guest&&!$pending,'existing_order_id'=>$owns && preg_match('/^[a-f0-9-]{36}$/i',(string)($guest['RegistrationOrderID']??''))?$guest['RegistrationOrderID']:null,'profile'=>$profile,'authors'=>$coord&&!$owns?[]:$this->authorOffers($e,$c)]]);
     }
     public function validateOrder(int $eventId)
     {
