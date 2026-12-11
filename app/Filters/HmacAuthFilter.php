@@ -68,6 +68,13 @@ class HmacAuthFilter implements FilterInterface
             }
         }
 
+        if (isset($ctx['acting_user_id'])) {
+            $user = (new \App\Models\UserModel())->find($ctx['acting_user_id']);
+            if (!$user || (int) ($user['Active'] ?? 0) !== 1
+                || (string) ($user['UserName'] ?? '') !== $ctx['acting_username']) {
+                return service('response')->setStatusCode(401)->setJSON(['error' => 'active_user_required']);
+            }
+        }
         ApiAuthContext::set($ctx);
     }
     public function after(RequestInterface $request, ResponseInterface $response, $arguments = null) {}
