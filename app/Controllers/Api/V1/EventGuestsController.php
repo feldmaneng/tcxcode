@@ -472,8 +472,12 @@ class EventGuestsController extends BaseApiController
             $byId[$id] = $l;
             $domainsById[$id] = RelatedDomains::forList($l);
         }
-        $rows = (new EventGuestModel())->whereIn('InvitedByCompanyID', array_keys($byId))
-            ->where('DeletedAt', null)
+        // Cancelled/removed (soft-deleted) guests are returned only on request,
+        // so badge printing, Mailchimp sync and adjustments keep active rows.
+        $includeDeleted = in_array((string) $this->request->getGet('include_deleted'), ['1', 'true'], true);
+        $model = (new EventGuestModel())->whereIn('InvitedByCompanyID', array_keys($byId));
+        if (!$includeDeleted) $model->where('DeletedAt', null);
+        $rows = $model
             ->orderBy('FamilyName', 'ASC')->orderBy('GivenName', 'ASC')->findAll();
         $out = [];
         foreach ($rows as $r) {
