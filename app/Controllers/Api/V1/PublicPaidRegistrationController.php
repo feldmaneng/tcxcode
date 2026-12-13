@@ -134,6 +134,20 @@ class PublicPaidRegistrationController extends BaseApiController
           && (int)($body['invitation_guest_id']??0)===(int)($guest['GuestID']??0)
           && (string)($body['invitation_comp_type']??'')===(string)($guest['CompType']??'');
     }
+    /** Service-only author projection for registration/deliverable synchronization. */
+    public function presenters(int $eventId)
+    {
+        if ($deny=$this->hmacOnly()) return $deny;
+        try {
+            $e=$this->event($eventId, false);
+            $body=$this->request->getJSON(true)??[];
+            $pid=isset($body['presentation_id'])?(int)$body['presentation_id']:null;
+            if ($pid!==null && $pid<=0) return $this->jsonError(422,'invalid_presentation');
+            $order=isset($body['order_id'])?(string)$body['order_id']:null;
+            if ($order!==null && !preg_match('/^[a-f0-9-]{36}$/i',$order)) return $this->jsonError(422,'invalid_order');
+            return $this->response->setJSON(['data'=>\App\Libraries\PresenterRegistration::forEvent($e,$pid,$order)]);
+        } catch (\Throwable $x) { return $this->jsonError(409,'presenter_status_unavailable'); }
+    }
     public function lookup(int $eventId)
     {
         if ($deny=$this->hmacOnly()) return $deny;
@@ -154,7 +168,7 @@ class PublicPaidRegistrationController extends BaseApiController
           'address_line1'=>$c['Address1']??'','address_line2'=>$c['Address2']??'','city'=>$c['City']??'',
           'region'=>$c['State']??'','postal_code'=>$c['PCode']??'','country'=>$c['Country']??''] : null;
         return $this->response->setJSON(['data'=>['coordinator'=>$coord,'sign_in_required'=>$coord&&!$owns,'has_wordpress'=>!empty($c['WordPressID']),
-          'already_registered'=>(bool)$guest&&!$pending,'pending_invitation'=>$pending,'existing_order_id'=>$owns && preg_match('/^[a-f0-9-]{36}$/i',(string)($guest['RegistrationOrderID']??''))?$guest['RegistrationOrderID']:null,'profile'=>$profile,'authors'=>$coord&&!$owns?[]:$this->authorOffers($e,$c)]]);
+          'already_registered'=>(bool)$guest&&!$pending,'pending_invitation'=>$pending,'existing_order_id'=>$owns && preg_match('/^[a-f0-9-]{36}$/i',(string)($guest['RegistrationOrderID']??''))?$guest['RegistrationOrderID']:null,'profile'=>$profile,'is_author'=>!empty($this->authorOffers($e,$c)),'authors'=>$coord&&!$owns?[]:$this->authorOffers($e,$c)]]);
     }
     public function validateOrder(int $eventId)
     {
@@ -243,6 +257,10 @@ class PublicPaidRegistrationController extends BaseApiController
                     if (!$model->update((int)$old['GuestID'],$update)) throw new \RuntimeException('guest_update_failed'); $gid=(int)$old['GuestID'];
                 }
                 else { $row['AddedBy']=0; $gid=(int)$model->insert($row); if (!$gid) throw new \RuntimeException('guest_insert_failed'); }
+                // Apply the saved proposal only at initial guest creation. Retries must not undo a later portal revocation.
+                if (!$old && ($a['designate_presenter']??false)===true && !empty($a['presentation_id']) && $type==='Professional') {
+                    \App\Libraries\PresenterRegistration::designateClaim($e,(int)$a['presentation_id'],(int)$contact['ContactID']);
+                }
                 $out[]=['attendee_id'=>$aid,'guest_id'=>$gid];
             }
             if ($db->transStatus()===false) throw new \RuntimeException('guest_transaction_failed');

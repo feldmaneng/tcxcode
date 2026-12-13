@@ -46,6 +46,32 @@ class AuthorPortalAuthorsController extends BaseApiController
         return $this->response->setJSON(['data' => $authors->find($authorId)]);
     }
 
+    /** Only presentation authors, effective coordinators or event staff may change presenter flags. */
+    public function updatePresenter(int $authorId)
+    {
+        $uid=ApiAuthContext::actingUserId();
+        if (!$uid) return $this->jsonError(401,'acting_user_required');
+        $model=new AuthorModel(); $author=$model->find($authorId);
+        if (!$author) return $this->jsonError(404,'not_found');
+        $pid=(int)$author['PresentationID']; $eid=$this->eventIdForPresentation($pid);
+        $actor=Database::connect('control')->table('users')->where('UserID',$uid)->get()->getRowArray();
+        if (!$actor || empty($actor['Active'])) return $this->jsonError(403,'inactive_user');
+        $admin=(new UserModuleModel())->userHasModule($uid,'admin');
+        $manager=$this->canEdit($uid,$eid);
+        $staff=\App\Libraries\ProgramAccess::canManageProgram($uid,$eid)
+            || in_array($uid,\App\Libraries\ProgramAccess::presentationCoordinatorIds($pid),true);
+        $cid=(int)($actor['ContactID']??0);
+        $isAuthor=$cid>0 && Database::connect()->table('authors')->where('PresentationID',$pid)->where('ContactID',$cid)->countAllResults()>0;
+        if (!$staff && !$isAuthor) return $this->jsonError(403,'forbidden');
+        $p=(new PresentationModel())->find($pid);
+        if (in_array($p['Status']??'active',['withdrawn','not_selected'],true) && !$manager) return $this->jsonError(404,'not_found');
+        if ($eid && (new \App\Models\EventModel())->isLocked($eid) && !$admin && !$manager) return $this->jsonError(423,'event_locked');
+        $body=$this->request->getJSON(true)??[];
+        if (!is_bool($body['presenter']??null)) return $this->jsonError(422,'invalid_presenter');
+        if (!$model->update($authorId,['Presenter'=>$body['presenter']?1:0])) return $this->jsonError(422,'update_failed');
+        return $this->response->setJSON(['data'=>['authorId'=>$authorId,'presenter'=>$body['presenter']]]);
+    }
+
     /** Site admin or the event manager of that event. */
     private function canEdit(int $actorId, ?int $eventId): bool
     {

@@ -822,6 +822,7 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
         $routes->get('presentations/(:num)/roles/(:num)', 'PresentationRecipientsController::userRoles/$1/$2');
         $routes->post('inbound/resolve',                'PresentationRecipientsController::resolveInbound');
         // Affiliation snapshot on an author row (admin / event manager only)
+        $routes->put('authors/(:num)/presenter', 'AuthorPortalAuthorsController::updatePresenter/$1');
         $routes->put('authors/(:num)/company',          'AuthorPortalAuthorsController::updateCompany/$1');
         $routes->options('(:any)', 'AuthorPortalAccessController::options', ['filter' => 'cors']);
     });
@@ -921,6 +922,7 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
         $routes->get('events/([A-Za-z0-9_-]+)', 'PublicPaidRegistrationController::bySlug/$1');
         $routes->get('(:num)/publication', 'PublicPaidRegistrationController::publication/$1');
         $routes->post('(:num)/publication', 'PublicPaidRegistrationController::savePublication/$1');
+        $routes->post('(:num)/presenters', 'PublicPaidRegistrationController::presenters/$1');
         $routes->post('(:num)/lookup', 'PublicPaidRegistrationController::lookup/$1');
         $routes->post('(:num)/validate', 'PublicPaidRegistrationController::validateOrder/$1');
         $routes->post('(:num)/guests', 'PublicPaidRegistrationController::upsert/$1');
@@ -970,7 +972,6 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
 
     });
 });
-
 
 /*
  * --------------------------------------------------------------------
