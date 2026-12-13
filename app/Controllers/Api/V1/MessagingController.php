@@ -218,7 +218,7 @@ class MessagingController extends BaseApiController
 
         // Withdrawn / not-selected presentations never appear as recipients.
         $presentations = $db->table('presentations')
-            ->select('PresentationID, SessionID, PresentationNumber, Title, Status, Coordinator1ID, Coordinator2ID, CoordinatorsPinned')
+            ->select('PresentationID, SessionID, PresentationNumber, Title, Status, Coordinator1ID, Coordinator2ID, CoordinatorsPinned, CompRegistrationsAllowed, CompRegistrationsOverride')
             ->whereIn('SessionID', array_keys($sessionsById))
             ->groupStart()->where('Status', null)->orWhereNotIn('Status', ['withdrawn', 'not_selected'])->groupEnd()
             ->orderBy('PresentationNumber', 'ASC')
@@ -289,6 +289,7 @@ class MessagingController extends BaseApiController
                 'coordinator2'        => $userShape($c2),
                 'authors'             => $authorsByPres[$pid] ?? [],
                 'assistant_emails'    => \App\Libraries\PresentationAssistants::emails($pid),
+                'author_discount_limit' => max(0, (int) ($p['CompRegistrationsOverride'] ?? $p['CompRegistrationsAllowed'] ?? 1)),
             ];
         }
 
