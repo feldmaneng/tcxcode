@@ -27,11 +27,12 @@ class ExpoDirectoryModel extends Model
         'ContactID', 'ContactGivenName', 'ContactFamilyName', 'ContactEmail', 'CCEmail',
         'Notes', 'URL', 'LogoFile', 'DirectoryName', 'CompanyGuestListsID',
         'DeletedAt', 'DeletedBy', 'DeletedIP',
-        'ApprovedBy', 'ApprovedAt',
+        'ApprovedBy', 'ApprovedAt', 'PaymentStatus',
 
     ];
 
     public const STATUSES    = ['Draft', 'Approved', 'Final', 'Canceled'];
+    public const PAYMENT_STATUSES = ['paid', 'invoiced', 'overdue'];
     public const BOOTH_TYPES = ['8', '10', '2x8', '2x10', '8+10', 'single', 'double'];
 
     /** Fields copied forward when cloning a prior-year entry. */

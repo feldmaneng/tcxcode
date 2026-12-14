@@ -73,13 +73,14 @@ class ExpoDirectoryController extends BaseApiController
         'deleted_at'          => 'DeletedAt',
         'approved_by'         => 'ApprovedBy',
         'approved_at'         => 'ApprovedAt',
+        'payment_status'      => 'PaymentStatus',
     ];
 
     /** Never writable through the API. */
     private const READONLY_API_FIELDS = ['id', 'secret_key', 'deleted_at', 'approved_by', 'approved_at'];
 
     /** Only admins / expo-module users may change these. */
-    private const PRIVILEGED_API_FIELDS = ['status', 'notes', 'booth_number', 'booth_type', 'staff_quantity', 'prof_tutorial_quantity', 'prof_no_tutorial_quantity', 'expo_only_quantity', 'staff_reg_code', 'attendee_code', 'event_id', 'year', 'event', 'company_guest_lists_id'];
+    private const PRIVILEGED_API_FIELDS = ['status', 'notes', 'booth_number', 'booth_type', 'staff_quantity', 'prof_tutorial_quantity', 'prof_no_tutorial_quantity', 'expo_only_quantity', 'staff_reg_code', 'attendee_code', 'event_id', 'year', 'event', 'company_guest_lists_id', 'payment_status'];
 
     /** Listing fields a coordinator may only edit while the listing is a Draft. */
     private const LISTING_API_FIELDS = [
@@ -115,6 +116,7 @@ class ExpoDirectoryController extends BaseApiController
             if (!$privileged && in_array($k, self::PRIVILEGED_API_FIELDS, true)) continue;
             if (!isset(self::FIELD_MAP[$k])) continue;
             if ($k === 'description' && is_string($v)) $v = mb_substr($v, 0, 330);
+            if ($k === 'payment_status') { $v = is_string($v) ? strtolower(trim($v)) : ''; $v = in_array($v, ExpoDirectoryModel::PAYMENT_STATUSES, true) ? $v : null; }
             $out[self::FIELD_MAP[$k]] = $v;
         }
         return $out;
@@ -493,6 +495,7 @@ class ExpoDirectoryController extends BaseApiController
             ->get()->getResultArray();
 
         $data = $this->hydrate(array_map(fn($r) => $this->dbToApi($r), $rows));
+        if (!$privileged) $data = array_map(function ($d) { unset($d['payment_status']); return $d; }, $data);
 
         return $this->response->setJSON([
             'data' => $data, 'page' => $page, 'per_page' => $perPage, 'total' => $total,
@@ -968,6 +971,7 @@ class ExpoDirectoryController extends BaseApiController
             \App\Libraries\PortalAccess::record($userId, \App\Libraries\PortalAccess::EXHIBITOR_ENTRY, $id);
         }
         $data = $this->hydrate([$this->dbToApi($row)])[0];
+        if (!$privileged) unset($data['payment_status']);
         return $this->response->setJSON([
             'data'          => $data,
             'can_write'     => $canWrite ? 1 : 0,
