@@ -261,7 +261,38 @@ class PresentationsController extends BaseApiController
         if (!$row) return $this->jsonError(404, 'not_found');
         $api = $this->dbToApi($row);
         $this->attachAuthors($api);
+        $this->recordParticipantAccess($row, $api);
         return $this->response->setJSON(['data' => $api]);
+    }
+
+    /** Count only author/coordinator visits; event staff and admins are excluded. */
+    private function recordParticipantAccess(array $row, array $api): void
+    {
+        $actorId = ApiAuthContext::actingUserId();
+        if ($actorId === null || (string) $this->request->getGet('track_access') !== '1') return;
+        if (in_array(strtolower((string) ($row['Status'] ?? 'active')), ['withdrawn', 'not_selected'], true)) return;
+        $eventId = ProgramAccess::eventIdForSession(isset($row['SessionID']) ? (int) $row['SessionID'] : null);
+        if (ProgramAccess::canManageProgram($actorId, $eventId)) return;
+
+        $contactId = 0;
+        try {
+            $user = Database::connect('control')->table('users')->select('ContactID')
+                ->where('UserID', $actorId)->get()->getRowArray();
+            $contactId = (int) ($user['ContactID'] ?? 0);
+        } catch (\Throwable $e) {
+            return;
+        }
+        $isAuthor = false;
+        foreach ($api['authors'] ?? [] as $author) {
+            if ($contactId > 0 && (int) ($author['contact_id'] ?? 0) === $contactId) {
+                $isAuthor = true;
+                break;
+            }
+        }
+        $isCoordinator = in_array($actorId, ProgramAccess::coordinatorIdsFromRow($row), true);
+        if ($isAuthor || $isCoordinator) {
+            \App\Libraries\PortalAccess::record($actorId, \App\Libraries\PortalAccess::PRESENTATION, (int) $row['PresentationID']);
+        }
     }
 
     /**

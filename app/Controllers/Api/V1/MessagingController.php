@@ -135,7 +135,7 @@ class MessagingController extends BaseApiController
         if ($deny = $this->guard($eventId)) return $deny;
 
         $rows = (new ExpoDirectoryModel())->builder()
-            ->select('EntryID, CompanyID, CompanyName, DirectoryName, BoothNumber, BoothType, Status')
+            ->select('EntryID, CompanyID, CompanyName, DirectoryName, BoothNumber, BoothType, Status, CompanyGuestListsID')
             ->where('EventID', $eventId)
             ->where('DeletedAt', null)
             ->orderBy('CompanyName', 'ASC')
@@ -149,6 +149,11 @@ class MessagingController extends BaseApiController
             foreach ($list as $c) $contactIds[(int) $c['ContactID']] = true;
         }
         $contacts = $this->contactsById(array_keys($contactIds));
+        $guestListIds = array_values(array_filter(array_map(fn($r) => (int) ($r['CompanyGuestListsID'] ?? 0), $rows)));
+        $portalAccess = \App\Libraries\PortalAccess::forContacts(\App\Libraries\PortalAccess::EXHIBITOR_ENTRY, array_keys($contactIds), $entryIds);
+        $guestAccess = $guestListIds
+            ? \App\Libraries\PortalAccess::forContacts(\App\Libraries\PortalAccess::GUEST_LIST, array_keys($contactIds), $guestListIds)
+            : [];
 
         $tagIdsByEntry = $entryIds ? (new ExpoDirectoryTagModel())->tagIdsForEntries($entryIds) : [];
         $tagsById = [];
@@ -163,7 +168,8 @@ class MessagingController extends BaseApiController
         $out = [];
         foreach ($rows as $r) {
             $id = (int) $r['EntryID'];
-            $coords = array_values(array_map(function (array $c) use ($contacts) {
+            $guestListId = (int) ($r['CompanyGuestListsID'] ?? 0);
+            $coords = array_values(array_map(function (array $c) use ($contacts, $portalAccess, $guestAccess, $id, $guestListId) {
                 $cid = (int) $c['ContactID'];
                 $ct  = $contacts[$cid] ?? null;
                 return [
@@ -174,6 +180,8 @@ class MessagingController extends BaseApiController
                     'email'       => $ct['Email'] ?? null,
                     'phone'       => $ct['Phone'] ?? null,
                     'is_primary'  => (int) ($c['IsPrimary'] ?? 0),
+                    'portal_access' => $portalAccess[$cid][$id] ?? null,
+                    'guest_list_access' => $guestListId > 0 ? ($guestAccess[$cid][$guestListId] ?? null) : null,
                 ];
             }, $coordsByEntry[$id] ?? []));
 
@@ -190,11 +198,54 @@ class MessagingController extends BaseApiController
                 'booth_number'   => $r['BoothNumber'] ?? null,
                 'booth_type'     => $r['BoothType'] ?? null,
                 'status'         => $r['Status'],
+                'guest_list_id'  => $guestListId > 0 ? $guestListId : null,
                 'tags'           => $tags,
                 'coordinators'   => $coords,
             ];
         }
 
+        return $this->response->setJSON(['data' => $out]);
+    }
+
+    /** Guest-list manager sign-in and page-opening states for staff reminders. */
+    public function guestListAccess()
+    {
+        $eventId = (int) ($this->request->getGet('event_id') ?? 0);
+        if ($deny = $this->guard($eventId)) return $deny;
+
+        $registration = Database::connect('registration');
+        $event = (new EventModel())->select('Year')->find($eventId);
+        $eventYear = (int) ($event['Year'] ?? 0);
+        $listsBuilder = $registration->table('companyguestlists')->select('CompanyID')->where('DeletedAt', null);
+        $listsBuilder->groupStart()->where('EventID', $eventId);
+        if ($eventYear > 0) {
+            $listsBuilder->orGroupStart()
+                ->groupStart()->where('EventID IS NULL', null, false)->orWhere('EventID', 0)->groupEnd()
+                ->where('Year', $eventYear)->groupEnd();
+        }
+        $lists = $listsBuilder->groupEnd()->get()->getResultArray();
+        $listIds = array_map(fn($row) => (int) $row['CompanyID'], $lists);
+        if (!$listIds) return $this->response->setJSON(['data' => []]);
+
+        $managerRows = $registration->table('companyguestlists_managers')
+            ->select('CompanyGuestListsID, UserID')->whereIn('CompanyGuestListsID', $listIds)
+            ->orderBy('id', 'ASC')->get()->getResultArray();
+        $userIds = array_map(fn($row) => (int) $row['UserID'], $managerRows);
+        $access = \App\Libraries\PortalAccess::forUsers(\App\Libraries\PortalAccess::GUEST_LIST, $userIds, $listIds);
+
+        $managersByList = [];
+        foreach ($managerRows as $row) {
+            $listId = (int) $row['CompanyGuestListsID'];
+            $userId = (int) $row['UserID'];
+            $managersByList[$listId][] = [
+                'user_id' => $userId,
+                'access' => $access[$userId][$listId] ?? null,
+            ];
+        }
+        $out = array_map(fn($listId) => [
+            'list_id' => $listId,
+            'managers' => $managersByList[$listId] ?? [],
+        ], $listIds);
         return $this->response->setJSON(['data' => $out]);
     }
 
@@ -260,13 +311,33 @@ class MessagingController extends BaseApiController
             foreach ([$c1, $c2] as $cid) { if ($cid) $userIds[(int) $cid] = true; }
         }
         $users = $this->usersById(array_keys($userIds));
-        $userShape = function ($id) use ($users) {
+        $authorContactIds = [];
+        foreach ($authorsByPres as $authors) {
+            foreach ($authors as $author) {
+                if (!empty($author['contact_id'])) $authorContactIds[(int) $author['contact_id']] = true;
+            }
+        }
+        $authorAccess = \App\Libraries\PortalAccess::forContacts(\App\Libraries\PortalAccess::PRESENTATION, array_keys($authorContactIds), $pids);
+        foreach ($authorsByPres as $pid => &$authors) {
+            foreach ($authors as &$author) {
+                $cid = (int) ($author['contact_id'] ?? 0);
+                $author['portal_access'] = $cid > 0 ? ($authorAccess[$cid][$pid] ?? null) : null;
+            }
+            unset($author);
+        }
+        unset($authors);
+        $coordinatorPresentationAccess = \App\Libraries\PortalAccess::forUsers(\App\Libraries\PortalAccess::PRESENTATION, array_keys($userIds), $pids);
+        $coordinatorSessionAccess = \App\Libraries\PortalAccess::forUsers(\App\Libraries\PortalAccess::SESSION, array_keys($userIds), array_keys($sessionsById));
+        $userShape = function ($id, int $pid, ?int $sid) use ($users, $coordinatorPresentationAccess, $coordinatorSessionAccess) {
             $u = $id ? ($users[(int) $id] ?? null) : null;
             if (!$u) return null;
+            $uid = (int) $u['UserID'];
             return [
-                'user_id' => (int) $u['UserID'],
+                'user_id' => $uid,
                 'name'    => self::displayName($u['GivenName'] ?? null, $u['FamilyName'] ?? null, $u['UserName'] ?? null),
                 'email'   => $u['Email'] ?? null,
+                'presentation_access' => $coordinatorPresentationAccess[$uid][$pid] ?? null,
+                'session_access' => $sid ? ($coordinatorSessionAccess[$uid][$sid] ?? null) : null,
             ];
         };
 
@@ -285,8 +356,8 @@ class MessagingController extends BaseApiController
                 'session_id'          => isset($p['SessionID']) ? (int) $p['SessionID'] : null,
                 'session_number'      => $s['SessionNumber'] ?? null,
                 'session_name'        => $s['SessionName'] ?? null,
-                'coordinator1'        => $userShape($c1),
-                'coordinator2'        => $userShape($c2),
+                'coordinator1'        => $userShape($c1, $pid, isset($p['SessionID']) ? (int) $p['SessionID'] : null),
+                'coordinator2'        => $userShape($c2, $pid, isset($p['SessionID']) ? (int) $p['SessionID'] : null),
                 'authors'             => $authorsByPres[$pid] ?? [],
                 'assistant_emails'    => \App\Libraries\PresentationAssistants::emails($pid),
                 'author_discount_limit' => max(0, (int) ($p['CompRegistrationsOverride'] ?? $p['CompRegistrationsAllowed'] ?? 1)),

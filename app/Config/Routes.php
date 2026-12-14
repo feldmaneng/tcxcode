@@ -793,6 +793,7 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
         $routes->get('access',                'MessagingController::access');
         $routes->get('recipients/exhibitors', 'MessagingController::exhibitorRecipients');
         $routes->get('recipients/authors',    'MessagingController::authorRecipients');
+        $routes->get('guest-list-access',     'MessagingController::guestListAccess');
         $routes->options('(:any)',            'MessagingController::options', ['filter' => 'cors']);
     });
 
@@ -972,6 +973,7 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
 
     });
 });
+
 
 /*
  * --------------------------------------------------------------------

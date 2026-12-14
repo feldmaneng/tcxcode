@@ -286,6 +286,7 @@ class WpSsoController extends ResourceController
 
         // ---- 7b. Auto-link the CRM contact (never blocks sign-in) ----
         $this->linkContact($db, $user, $wpUserId, $wpEmail);
+        \App\Libraries\PortalAccess::recordLogin((int) $user['UserID']);
 
         // ---- 8. Return same shape as /auth/login ----
 

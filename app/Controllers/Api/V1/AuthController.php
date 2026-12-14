@@ -61,6 +61,11 @@ class AuthController extends ResourceController
             return $this->failUnauthorized('Account disabled');
         }
 
+        // The first password step of a TOTP login is not a completed sign-in.
+        if ($skipPassword || empty($user['TOTPEnabled'])) {
+            \App\Libraries\PortalAccess::recordLogin((int) $user['UserID']);
+        }
+
         return $this->respond([
             'user' => [
                 'id'                   => (int) $user['UserID'],
@@ -306,6 +311,7 @@ class AuthController extends ResourceController
         $this->authModel->update($user['UserID'], [
             'WebAuthnCounter' => (int) $counter,
         ]);
+        \App\Libraries\PortalAccess::recordLogin((int) $user['UserID']);
 
         return $this->respond(['success' => true]);
     }

@@ -322,13 +322,13 @@ class CompanyGuestListsController extends BaseApiController
         $model = new CompanyGuestListsModel();
         $row = $model->find($id);
         if (!$row) return $this->jsonError(404, 'not_found');
-        if (!$this->isAdmin($actorId)) {
-            if (!(new CompanyGuestListsManagerModel())->userManages($actorId, $id)
-                && !$this->isEventManagerForList($actorId, $row)) {
-                return $this->jsonError(403, 'forbidden');
-            }
+        $isAdmin = $this->isAdmin($actorId);
+        $isManager = (new CompanyGuestListsManagerModel())->userManages($actorId, $id);
+        $isEventManager = $this->isEventManagerForList($actorId, $row);
+        if (!$isAdmin && !$isManager && !$isEventManager) {
+            return $this->jsonError(403, 'forbidden');
         }
-        if (!$this->isAdmin($actorId) && !$this->isEventManagerForList($actorId, $row)) {
+        if (!$isAdmin && !$isEventManager) {
             $evId = $this->eventIdForList($row);
             $em = new EventModel();
             if ($evId && !$em->exhibitorAccessible($evId)) {
@@ -337,6 +337,10 @@ class CompanyGuestListsController extends BaseApiController
         }
         $row = $this->ensureTokens($model, $row);
         $row = $this->bindEventId($model, $row);
+        $isGlobalExpoStaff = (new UserModuleModel())->userHasModule($actorId, 'expo');
+        if ($isManager && !$isAdmin && !$isEventManager && !$isGlobalExpoStaff && (string) $this->request->getGet('track_access') === '1') {
+            \App\Libraries\PortalAccess::record($actorId, \App\Libraries\PortalAccess::GUEST_LIST, $id);
+        }
         return $this->response->setJSON(['data' => $this->dbToApi($row)]);
     }
 

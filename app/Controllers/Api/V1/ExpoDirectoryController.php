@@ -944,10 +944,12 @@ class ExpoDirectoryController extends BaseApiController
 
         $canWrite = $privileged;
         $isDesigner = false;
+        $isCoordinator = false;
         if ($userId !== null && !$privileged) {
             $coords = new ExpoDirectoryCoordinatorModel();
             $rowEventId = $row['EventID'] === null ? null : (int) $row['EventID'];
             if ($coords->isCoordinator($contactId, $id)) {
+                $isCoordinator = true;
                 if (!$this->exhibitorAccessible($rowEventId)) {
                     return $this->jsonError(403, $this->exhibitorBlockReason($rowEventId));
                 }
@@ -962,6 +964,9 @@ class ExpoDirectoryController extends BaseApiController
             }
         }
 
+        if ($userId !== null && $isCoordinator && !$isDesigner && (string) $this->request->getGet('track_access') === '1') {
+            \App\Libraries\PortalAccess::record($userId, \App\Libraries\PortalAccess::EXHIBITOR_ENTRY, $id);
+        }
         $data = $this->hydrate([$this->dbToApi($row)])[0];
         return $this->response->setJSON([
             'data'          => $data,

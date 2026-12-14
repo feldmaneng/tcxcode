@@ -167,6 +167,11 @@ class SessionsController extends BaseApiController
     {
         $row = (new SessionModel())->find($id);
         if (!$row) return $this->jsonError(404, 'not_found');
+        $actorId = ApiAuthContext::actingUserId();
+        $isCoordinator = $actorId !== null && in_array($actorId, array_map('intval', [$row['Coordinator1ID'] ?? 0, $row['Coordinator2ID'] ?? 0]), true);
+        if ($actorId !== null && $isCoordinator && (string) $this->request->getGet('track_access') === '1' && !\App\Libraries\ProgramAccess::canManageProgram($actorId, (int) ($row['EventID'] ?? 0))) {
+            \App\Libraries\PortalAccess::record($actorId, \App\Libraries\PortalAccess::SESSION, $id);
+        }
         $out = $this->attachCoordinatorNames([$this->dbToApi($row)]);
         return $this->response->setJSON(['data' => $out[0]]);
     }
