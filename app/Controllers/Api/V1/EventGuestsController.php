@@ -340,9 +340,9 @@ class EventGuestsController extends BaseApiController
     /**
      * Attendees of the same event on other guest lists (including paid online
      * registration) whose email matches this list's related domains. Returns
-     * only name, company, job title and email; never order or private contact details.
+     * only name, company, job title, email and badge type; never order or private contact details.
      *
-     * @return list<array{name:string,company:string,title:string,email:string}>
+     * @return list<array{name:string,company:string,title:string,email:string,badge_type:string}>
      */
     private function relatedAttendees(array $list, int $companyGuestListsId, array $domains): array
     {
@@ -350,7 +350,7 @@ class EventGuestsController extends BaseApiController
         if ($eventId <= 0 || $domains === []) return [];
         try {
             $rows = db_connect('registration')->table('guests g')
-                ->select('g.GivenName, g.FamilyName, g.NativeName, g.Company, g.CN_Company, g.Title, g.Email')
+                ->select('g.GivenName, g.FamilyName, g.NativeName, g.Company, g.CN_Company, g.Title, g.Email, g.Type')
                 ->join('companyguestlists c', 'c.CompanyID = g.InvitedByCompanyID')
                 ->where('c.EventID', $eventId)
                 ->where('c.DeletedAt', null)
@@ -373,6 +373,11 @@ class EventGuestsController extends BaseApiController
                 'company' => trim((string) ($r['Company'] ?? '')) ?: trim((string) ($r['CN_Company'] ?? '')),
                 'title'   => trim((string) ($r['Title'] ?? '')),
                 'email'   => EventGuestModel::normalizeEmail((string) ($r['Email'] ?? '')),
+                'badge_type' => match (EventGuestModel::normalizeType($r['Type'] ?? '')) {
+                    EventGuestModel::TYPE_EXHIBITOR => 'Exhibitor Staff',
+                    EventGuestModel::TYPE_EXPO => 'EXPO Only',
+                    default => EventGuestModel::normalizeType($r['Type'] ?? ''),
+                },
             ];
         }
         usort($out, fn($a, $b) => strcasecmp($a['name'], $b['name']));
