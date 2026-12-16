@@ -186,11 +186,34 @@ class PublicGuestRegistrationController extends BaseApiController
         return \App\Libraries\CompAllowance::typeForKind($kind);
     }
 
-    private function compStatus(string $type, array $company, ?array $manager): array
+    /**
+     * Guest whose complimentary pass is already reserved on this list and not yet
+     * completed. Only the HMAC service caller may name one: by the guest ID from a
+     * verified personal invitation, or by the attendee email at submission (the
+     * same rule registerFullComplimentary applies). Never trusts another list,
+     * another pass type, a deleted guest or a completed registration.
+     */
+    private function reservedGuestId(array $company, string $type): ?int
+    {
+        if ((\App\Libraries\ApiAuthContext::get()['type'] ?? '') !== 'hmac') return null;
+        $companyId = (int) $company['CompanyID'];
+        $id    = (int) $this->request->getGet('reserved_guest_id');
+        $email = EventGuestModel::normalizeEmail((string) ($this->request->getGet('reserved_email') ?? ''));
+        $model = new EventGuestModel();
+        $guest = null;
+        if ($id > 0) $guest = $model->find($id);
+        elseif ($email !== '') $guest = $model->liveByEmailInEvent((string) ($company['EventYear'] ?? $company['Year'] ?? ''), $email, null, $companyId);
+        if (!$guest || (int) ($guest['InvitedByCompanyID'] ?? 0) !== $companyId || ($guest['CompType'] ?? '') !== $type
+            || !empty($guest['DeletedAt']) || !empty($guest['RegistrationOrderID']) || !empty($guest['RegistrationOrderAttendeeID'])) return null;
+        return (int) $guest['GuestID'];
+    }
+
+    private function compStatus(string $type, array $company, ?array $manager, ?int $reservedGuestId = null): array
     {
         $CA = \App\Libraries\CompAllowance::class;
         $limit = $CA::limits($company)[$type] ?? 0;
-        $used  = $CA::used((int) $company['CompanyID'])[$type] ?? 0;
+        // A reserved guest finishing their own pass is not competing for a free one.
+        $used  = $CA::used((int) $company['CompanyID'], $reservedGuestId)[$type] ?? 0;
         if ($used >= (int) $limit) {
             $name = $manager ? trim(($manager['given_name'] ?? '') . ' ' . ($manager['family_name'] ?? '')) : '';
             $mgr = $name !== '' && !empty($manager['email']) ? $name . ' at ' . $manager['email'] : 'Office@testconx.org';
@@ -295,7 +318,7 @@ class PublicGuestRegistrationController extends BaseApiController
         $manager = $this->primaryManager((int) $company['CompanyID']);
         $counts = $this->liveCounts((int) $company['CompanyID']);
         $status = $compType !== null
-            ? $this->compStatus($compType, $company, $manager)
+            ? $this->compStatus($compType, $company, $manager, $this->reservedGuestId($company, $compType))
             : $this->statusFor($kind, $company, $counts, $manager);
         $status = $this->portalStatus($event) ?? $status;
 
