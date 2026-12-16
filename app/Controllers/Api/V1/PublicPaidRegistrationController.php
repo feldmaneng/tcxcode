@@ -151,8 +151,11 @@ class PublicPaidRegistrationController extends BaseApiController
     public function lookup(int $eventId)
     {
         if ($deny=$this->hmacOnly()) return $deny;
-        try { $e=$this->event($eventId); } catch (\Throwable $x) { return $this->jsonError(403,'registration_closed'); }
         $body=$this->request->getJSON(true)??[]; $email=EventGuestModel::normalizeEmail($body['email']??'');
+        // Office staff adjusting an existing registration may still read author
+        // eligibility after public registration closes; everyone else may not.
+        $staffAdjustment=!empty($body['staff_adjustment']) && $this->publicationStaff($eventId);
+        try { $e=$this->event($eventId,!$staffAdjustment); } catch (\Throwable $x) { return $this->jsonError(403,'registration_closed'); }
         if (!filter_var($email,FILTER_VALIDATE_EMAIL)) return $this->jsonError(422,'invalid_email');
         $contacts=$this->contacts($email); $c=count($contacts)===1?$contacts[0]:null;
         $coord=$this->coordinator($eventId,$email,$c);
@@ -398,6 +401,12 @@ class PublicPaidRegistrationController extends BaseApiController
                 if (!in_array($type,['Professional','Exhibitor','EXPO','Student'],true)) return $this->jsonError(422,'invalid_attendee_type');
                 $row=['Type'=>$type,'Tutorial'=>!empty($after['tutorial'])?'Yes':'No','UpdatedBy'=>$actor,'DeletedAt'=>null,'DeletedBy'=>null,'DeletedIP'=>null];
             }
+        }
+        // A late author discount records the claimed presentation on the badge,
+        // exactly as checkout does, without touching type, list or allotment.
+        if (!$selfService && !$managerDeadline && empty($after['swap']) && empty($after['cancelled']) && ($after['comp_reason']??null)==='author' && (int)($after['presentation_id']??0)>0) {
+            $claim=['ClaimedPresentationID'=>(int)$after['presentation_id'],'ComplimentaryReason'=>'author','UpdatedBy'=>$actor];
+            if (!$model->update((int)$g['GuestID'],$claim)) return $this->jsonError(422,'adjustment_guest_update_failed');
         }
         if ($row && !$model->update((int)$g['GuestID'],$row)) return $this->jsonError(422,'adjustment_guest_update_failed');
         return $this->response->setJSON(['data'=>['id'=>(int)$g['GuestID'],'guest_type'=>$after['attendee_type']??$g['Type'],'tutorial'=>!empty($after['tutorial']),'deleted'=>!empty($after['cancelled'])]]);
