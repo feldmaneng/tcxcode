@@ -266,9 +266,20 @@ class WpSsoController extends ResourceController
                     // UserName unique collision — retry without rename so login still works.
                     log_message('warning', '[WpSso] sync_username_conflict user_id=' . $user['UserID'] . ' wp_username=' . $wpUsername . ' err=' . $e->getMessage());
                     unset($updates['UserName']);
-                    if (!empty($updates)) {
-                        $db->table('users')->where('UserID', $user['UserID'])->update($updates);
-                        $user = array_merge($user, $updates);
+                    try {
+                        if (!empty($updates)) {
+                            $db->table('users')->where('UserID', $user['UserID'])->update($updates);
+                            $user = array_merge($user, $updates);
+                        }
+                    } catch (\Throwable $e2) {
+                        // Email is unique too (for example a duplicate account an admin
+                        // unlinked still holds it) — keep the old email so login still works.
+                        log_message('warning', '[WpSso] sync_email_conflict user_id=' . $user['UserID'] . ' err=' . $e2->getMessage());
+                        unset($updates['Email']);
+                        if (!empty($updates)) {
+                            $db->table('users')->where('UserID', $user['UserID'])->update($updates);
+                            $user = array_merge($user, $updates);
+                        }
                     }
                 }
             } else {

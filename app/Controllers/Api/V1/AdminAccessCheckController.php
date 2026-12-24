@@ -56,6 +56,8 @@ class AdminAccessCheckController extends BaseApiController
      * POST /api/v1/admin/access-check/fix
      * Body: { action: 'set_contact_wp_id', contact_id, wp_user_id }
      *     | { action: 'set_user_wp_id', user_id, wp_user_id }
+     *     | { action: 'clear_user_wp_id', user_id, wp_user_id }   (unlink)
+     *     | { action: 'move_user_wp_id', from_user_id, user_id, wp_user_id }
      *     | { action: 'reset_link', wp_user_id }
      * Linking a portal account to a CRM contact uses admin/users/set-contact.
      */
@@ -65,10 +67,29 @@ class AdminAccessCheckController extends BaseApiController
         $body = $this->request->getJSON(true) ?? [];
         $action = (string) ($body['action'] ?? '');
         $wpId = (int) ($body['wp_user_id'] ?? 0);
-        if (!in_array($action, ['set_contact_wp_id', 'set_user_wp_id', 'reset_link'], true)) {
+        if (!in_array($action, ['set_contact_wp_id', 'set_user_wp_id', 'clear_user_wp_id', 'move_user_wp_id', 'reset_link'], true)) {
             return $this->jsonError(422, 'unknown_action');
         }
         if ($wpId <= 0) return $this->jsonError(422, 'wp_user_id_required');
+
+        // Unlinking must work when the WordPress account is deleted or the site
+        // is unreachable, so it is handled before the WordPress lookup. The
+        // caller names the ID it saw; a record that changed since is refused.
+        if ($action === 'clear_user_wp_id') {
+            $userId = (int) ($body['user_id'] ?? 0);
+            $control = db_connect('control');
+            $user = $userId > 0
+                ? $control->table('users')->select('UserID, wp_user_id')->where('UserID', $userId)->get()->getRowArray()
+                : null;
+            if (!$user) return $this->jsonError(404, 'user_not_found');
+            if ((int) ($user['wp_user_id'] ?? 0) !== $wpId) return $this->jsonError(409, 'wp_id_changed');
+            $control->table('users')->where('UserID', $userId)->where('wp_user_id', $wpId)->update(['wp_user_id' => null]);
+            $this->audit($actorId, 'user.clear_wp_user_id', 'user', (string) $userId, [
+                'wp_user_id' => null,
+                'previous'   => $wpId,
+            ]);
+            return $this->respond(['ok' => true]);
+        }
 
         // Never point a record at a WordPress account we could not confirm.
         $found = $this->wp()->lookupByIdWithStatus($wpId);
@@ -115,6 +136,34 @@ class AdminAccessCheckController extends BaseApiController
             $this->audit($actorId, 'user.set_wp_user_id', 'user', (string) $userId, [
                 'wp_user_id' => $wpId,
                 'previous'   => (int) ($user['wp_user_id'] ?? 0) > 0 ? (int) $user['wp_user_id'] : null,
+            ]);
+            return $this->respond(['ok' => true]);
+        }
+
+        if ($action === 'move_user_wp_id') {
+            $fromId = (int) ($body['from_user_id'] ?? 0);
+            $userId = (int) ($body['user_id'] ?? 0);
+            if ($fromId <= 0 || $userId <= 0 || $fromId === $userId) return $this->jsonError(422, 'invalid_move');
+            $control = db_connect('control');
+            $from = $control->table('users')->select('UserID, wp_user_id')->where('UserID', $fromId)->get()->getRowArray();
+            $target = $control->table('users')->select('UserID, wp_user_id')->where('UserID', $userId)->get()->getRowArray();
+            if (!$from || !$target) return $this->jsonError(404, 'user_not_found');
+            if ((int) ($from['wp_user_id'] ?? 0) !== $wpId) return $this->jsonError(409, 'wp_id_changed');
+            if ((int) ($target['wp_user_id'] ?? 0) > 0) return $this->jsonError(409, 'target_already_connected');
+            if ((new UserModuleModel())->userHasModule($userId, 'admin')) {
+                return $this->jsonError(409, 'admin_must_use_local_auth');
+            }
+            // Clear first: the ID must never sit on two portal accounts at once.
+            $control->transStart();
+            $control->table('users')->where('UserID', $fromId)->where('wp_user_id', $wpId)->update(['wp_user_id' => null]);
+            $control->table('users')->where('UserID', $userId)->update(['wp_user_id' => $wpId]);
+            $control->transComplete();
+            if ($control->transStatus() === false) return $this->jsonError(500, 'save_failed');
+            $this->audit($actorId, 'user.clear_wp_user_id', 'user', (string) $fromId, [
+                'wp_user_id' => null, 'previous' => $wpId, 'moved_to_user_id' => $userId,
+            ]);
+            $this->audit($actorId, 'user.set_wp_user_id', 'user', (string) $userId, [
+                'wp_user_id' => $wpId, 'previous' => null, 'moved_from_user_id' => $fromId,
             ]);
             return $this->respond(['ok' => true]);
         }
