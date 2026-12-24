@@ -93,6 +93,23 @@ class WpLookupClient
         return ['status' => $user ? 'found' : 'not_found', 'user' => $user];
     }
 
+    /**
+     * Same as lookupByEmailWithStatus, for a WordPress user ID, so callers can
+     * tell a deleted WordPress account from an unreachable WordPress site.
+     *
+     * @return array{status: 'found'|'not_found'|'unavailable'|'unconfigured', user: ?array}
+     */
+    public function lookupByIdWithStatus(int $wpUserId): array
+    {
+        if (!$this->isConfigured()) return ['status' => 'unconfigured', 'user' => null];
+        if ($wpUserId <= 0) return ['status' => 'not_found', 'user' => null];
+
+        $res = $this->getRaw('/wp-json/tcx/v1/user/lookup', ['wp_user_id' => (string) $wpUserId]);
+        if ($res === null) return ['status' => 'unavailable', 'user' => null];
+        $user = $res['user'] ?? null;
+        return ['status' => $user ? 'found' : 'not_found', 'user' => $user];
+    }
+
     // -------- provisioning (signed POST) --------
 
     /** @return array{status:int, body:?array} status 0 = unreachable */

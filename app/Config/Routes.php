@@ -951,6 +951,10 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
         $routes->get('users/wp-lookup',                   'AdminUsersController::wpLookup');
         $routes->post('audit',                         'AdminUsersController::audit_list');
 
+        // Access Check: sign-in/access diagnosis for one person, plus audited fixes.
+        $routes->post('access-check',                  'AdminAccessCheckController::check');
+        $routes->post('access-check/fix',              'AdminAccessCheckController::fix');
+
         $routes->group('logos', function ($routes) {
             $routes->get('',                 'LogosController::index');
             $routes->post('',                'LogosController::create');
@@ -973,6 +977,7 @@ $routes->group('api/v1', ['namespace' => 'App\Controllers\Api\V1'], function ($r
 
     });
 });
+
 
 
 /*
