@@ -14,7 +14,7 @@ class PresentationModel extends Model
         'Event', 'Year', 'Session', 'SessionID', 'PresentationNumber',
         'Title', 'TitleChinese', 'TitleKorean',
         'Wrangler', 'Topic', 'Award', 'URL', 'BaseFileName',
-        'PDFLockCode', 'VideoID', 'AbstractNumber',
+        'PDFLockCode', 'VideoID', 'Video2ID', 'VideoTease', 'Video2Tease', 'Video2Language', 'AbstractNumber',
         'EarlyBird', 'AuthorDiscountCode', 'WranglerID',
         'AbstractEnglish', 'AbstractChinese', 'AbstractKorean',
         'BioEnglish', 'BioChinese', 'BioKorean',
