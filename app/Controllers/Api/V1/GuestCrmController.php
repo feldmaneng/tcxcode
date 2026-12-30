@@ -249,6 +249,14 @@ class GuestCrmController extends BaseApiController
                 $event = $list ? (new EventModel())->find((int) ($list['EventID'] ?? 0)) : null;
                 $label = trim(((string) ($event['Name'] ?? '')) . ' ' . ((string) ($event['Year'] ?? '')));
                 $upd['Source'] = mb_substr($label !== '' ? $label . ' Guest List' : 'Guest List', 0, 50);
+                // Online registrations are held here instead of creating a contact at
+                // checkout: keep their source, and no marketing consent was given.
+                $online = !empty($g['RegistrationOrderID']);
+                $companion = ($g['Type'] ?? '') === 'Companion';
+                if ($online) $upd['Source'] = 'Online Registration';
+                if ($online || $companion) $upd['EmailPermission'] = 0;
+                // Companions carry no affiliation.
+                if ($companion) unset($upd['Company'], $upd['CN_Company'], $upd['CompanyID']);
                 $upd['Active'] = 1;
                 $upd['DBuser'] = $dbUser;
                 // Query builder so Active/DBuser aren't filtered out by model allowedFields.

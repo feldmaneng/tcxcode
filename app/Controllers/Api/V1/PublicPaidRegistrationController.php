@@ -226,24 +226,20 @@ class PublicPaidRegistrationController extends BaseApiController
                 if ($old && !empty($old['DeletedAt'])) throw new \RuntimeException('registration_removed');
                 $matches=$this->contacts($email); if (count($matches)>1) throw new \RuntimeException('ambiguous_crm_email');
                 $contact=$matches[0]??null;
-                // Never overwrite existing CRM fields from an anonymous form.
-                // New companions are safe to create with marketing disabled.
-                if (!$contact) {
-                    $cm=new ContactModel();
-                    $cid=$cm->insert(['Email'=>$email,'GivenName'=>$a['first_name']??'','FamilyName'=>$a['last_name']??'','Nickname'=>$a['nickname']?:null,
-                      'NativeName'=>$a['native_name']?:null,'Company'=>$type==='Companion'?null:($a['company']?:null),'Title'=>$a['title']?:null,'Mobile'=>$a['mobile']?:null,
-                      'Active'=>1,'EmailPermission'=>0,'Source'=>'Online Registration','DBuser'=>'registration']);
-                    if (!$cid) throw new \RuntimeException('crm_create_failed');
-                    $contact=$cm->find($cid);
-                }
+                // Never overwrite existing CRM fields from an anonymous form, and
+                // never create a CRM contact here: an unmatched email leaves the
+                // badge unlinked so Guest ↔ CRM Review can link it to an existing
+                // person (same name, native name or mobile) or create the contact.
+                $contactId=$contact?(int)$contact['ContactID']:null;
                 $pending=($a['confirmation_required']??false)===true;
                 $row=['RegistrationOrderID'=>$order,'RegistrationOrderAttendeeID'=>$aid,'InvitedByCompanyID'=>(int)$list['CompanyID'],'EventYear'=>$e['Name'].$e['Year'],
                   'Email'=>$email,'GivenName'=>$a['first_name']??'','FamilyName'=>$a['last_name']??'','Nickname'=>$a['nickname']?:null,'NativeName'=>$a['native_name']?:null,
                   'NameOnBadge'=>EventGuestModel::badgeName($a['nickname']??null,$a['first_name']??null),'Company'=>$type==='Companion'?null:($a['company']?:null),
                   'Title'=>$a['title']?:null,'Mobile'=>$a['mobile']?:null,'Type'=>$type,'Tutorial'=>($a['tutorial']??false)?1:0,
-                  'ContactID'=>(int)$contact['ContactID'],'SignupType'=>'URL','Source'=>$body['source']??null,'RegisteredByType'=>$body['created_by_type']??'self',
+                  'ContactID'=>$contactId,'SignupType'=>'URL','Source'=>$body['source']??null,'RegisteredByType'=>$body['created_by_type']??'self',
                   'RegisteredByContactID'=>$body['purchaser_contact_id']??null,'ComplimentaryReason'=>$a['comp_reason']??null,'ClaimedPresentationID'=>$a['presentation_id']??null,
                   'UpdatedBy'=>0];
+                if ($contactId===null) unset($row['ContactID']); // unlinked, like any guest awaiting CRM review
                 foreach (['work_phone'=>'WorkPhone','address_line1'=>'WorkAddress1','address_line2'=>'WorkAddress2','city'=>'WorkCity','region'=>'WorkRegion','postal_code'=>'WorkPostalCode','country'=>'Country'] as $api=>$column) $row[$column]=trim((string)($a[$api]??'')) ?: null;
                 if ((int)($e['GuestFormChinese']??0)!==1 && (int)($e['GuestFormKorean']??0)!==1) $row['NativeName']=null;
                 // Reconciliation can retry after a guest has already confirmed.
@@ -261,8 +257,8 @@ class PublicPaidRegistrationController extends BaseApiController
                 }
                 else { $row['AddedBy']=0; $gid=(int)$model->insert($row); if (!$gid) throw new \RuntimeException('guest_insert_failed'); }
                 // Apply the saved proposal only at initial guest creation. Retries must not undo a later portal revocation.
-                if (!$old && ($a['designate_presenter']??false)===true && !empty($a['presentation_id']) && $type==='Professional') {
-                    \App\Libraries\PresenterRegistration::designateClaim($e,(int)$a['presentation_id'],(int)$contact['ContactID']);
+                if (!$old && $contactId && ($a['designate_presenter']??false)===true && !empty($a['presentation_id']) && $type==='Professional') {
+                    \App\Libraries\PresenterRegistration::designateClaim($e,(int)$a['presentation_id'],$contactId);
                 }
                 $out[]=['attendee_id'=>$aid,'guest_id'=>$gid];
             }
@@ -323,11 +319,8 @@ class PublicPaidRegistrationController extends BaseApiController
             if ($existing && (int)$existing['GuestID']!==(int)$g['GuestID']) return $this->jsonError(409,'already_registered');
             $matches=$this->contacts($email); if (count($matches)>1) return $this->jsonError(409,'ambiguous_crm_email');
             $contact=$matches[0]??null;
-            if (!$contact) {
-                $cm=new ContactModel(); $cid=$cm->insert(['Email'=>$email,'GivenName'=>$new['first_name'],'FamilyName'=>$new['last_name'],'Nickname'=>$new['nickname']?:null,'NativeName'=>$new['native_name']?:null,'Company'=>$g['Company'],'Active'=>1,'EmailPermission'=>0,'Source'=>'Registration Swap','DBuser'=>'registration']);
-                if (!$cid) return $this->jsonError(422,'crm_create_failed'); $contact=$cm->find($cid);
-            }
-            $row=['RegistrationOrderAttendeeID'=>$newId,'ContactID'=>(int)$contact['ContactID'],'Email'=>$email,'GivenName'=>$new['first_name'],'FamilyName'=>$new['last_name'],'Nickname'=>$new['nickname']?:null,'NativeName'=>$new['native_name']?:null,
+            // An unmatched replacement stays unlinked for Guest ↔ CRM Review; no contact is created here.
+            $row=['RegistrationOrderAttendeeID'=>$newId,'ContactID'=>$contact?(int)$contact['ContactID']:null,'Email'=>$email,'GivenName'=>$new['first_name'],'FamilyName'=>$new['last_name'],'Nickname'=>$new['nickname']?:null,'NativeName'=>$new['native_name']?:null,
               'NameOnBadge'=>EventGuestModel::badgeName($new['nickname']??null,$new['first_name']??null),'ConfirmationStatus'=>'pending','ConfirmationToken'=>$new['confirmation_hash']??null,'ConfirmedAt'=>null,'EmergencyContactName'=>null,'EmergencyContactPhone'=>null,'UpdatedBy'=>$actor,'DeletedAt'=>null,'DeletedBy'=>null,'DeletedIP'=>null];
         } elseif (!empty($after['cancelled'])) {
             $row=['DeletedAt'=>date('Y-m-d H:i:s'),'DeletedBy'=>$actor,'DeletedIP'=>$this->clientIp(),'UpdatedBy'=>$actor];

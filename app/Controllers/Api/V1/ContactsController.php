@@ -1,6 +1,7 @@
 <?php
 namespace App\Controllers\Api\V1;
 
+use App\Libraries\ContactMergeLinks;
 use App\Libraries\WpLookupClient;
 use App\Models\ContactModel;
 
@@ -206,10 +207,14 @@ class ContactsController extends BaseApiController
 		$authors    = $this->countRelation('authors', 'ContactID', $id)
 			+ $this->countRelation('presentation_authors', 'ContactID', $id);
 
+		// Badges, portal accounts and exhibitor links that a merge carries over.
+		try { $links = ContactMergeLinks::counts($id); } catch (\Throwable $e) { $links = null; }
+
 		return $this->response->setJSON(['data' => [
 			'attendance' => $attendance,
 			'authors'    => $authors,
 			'total'      => $attendance + $authors,
+			'links'      => $links,
 		]]);
 	}
 
@@ -382,6 +387,13 @@ class ContactsController extends BaseApiController
         $loser  = $model->find($loserId);
         if (!$winner || !$loser) return $this->jsonError(404, 'not_found');
 
+        // Only one portal account can stay linked to the kept contact. Refuse
+        // before changing anything unless the admin agreed to unlink the other.
+        $unlinkAccount = !empty($payload['unlink_conflicting_account']);
+        try { $conflict = ContactMergeLinks::accountConflict($loserId, $winnerId); }
+        catch (\Throwable $e) { return $this->jsonError(500, 'link_check_failed', ['message' => $e->getMessage()]); }
+        if ($conflict && !$unlinkAccount) return $this->jsonError(409, 'portal_account_conflict', $conflict);
+
         $db = db_connect();
         $db->transBegin();
 
@@ -426,21 +438,31 @@ class ContactsController extends BaseApiController
                     return $this->jsonError(500, 'reassign_failed', $reassignErr);
                 }
             }
+            // Badges, portal accounts and exhibitor links always follow the kept
+            // contact: a link to a deleted contact is never wanted.
+            ContactMergeLinks::begin();
+            $links = ContactMergeLinks::reassign($loserId, $winnerId, $unlinkAccount);
             $this->releaseContactReferences($loserId);
             if (!$model->delete($loserId)) {
                 $errors = $model->errors();
                 $db->transRollback();
+                ContactMergeLinks::finish(false);
                 return $this->jsonError(500, 'merge_failed', $errors);
             }
         } catch (\Throwable $e) {
             $db->transRollback();
+            ContactMergeLinks::finish(false);
             return $this->jsonError(500, 'merge_failed', ['message' => $e->getMessage()]);
         }
 
         $db->transCommit();
+        ContactMergeLinks::finish(true);
+        log_message('info', sprintf('[contacts] merged #%d into #%d; links moved: %s; accounts unlinked: %s',
+            $loserId, $winnerId, json_encode($links['moved']), json_encode($links['unlinked_accounts'])));
         return $this->response->setJSON([
             'data' => $this->dbToApi($model->find($winnerId)),
             'deleted_id' => $loserId,
+            'links' => $links,
         ]);
     }
 
